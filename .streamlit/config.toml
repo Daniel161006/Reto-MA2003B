@@ -1,44 +1,44 @@
+# Paleta Pantone (hex = aproximaciones de pantalla; los valores exactos están en Pantone Connect)
+#   Cloud Dancer 11-4201 #F0EEE9 lienzo · Cool Gray 1 C #D9D9D6 líneas · 432 C #333F48 acero
+#   Black 6 C #101820 tinta · 7563 C #D69A2D señal · 3415 C #007749 cumple · 7621 C #AB2328 no cumple
 [theme]
 base = "light"
-primaryColor = "#0D2C36"
-backgroundColor = "#EEF1F3"
-secondaryBackgroundColor = "#F7F9FA"
-textColor = "#18232E"
-borderColor = "#D5DCE1"
+primaryColor = "#101820"
+backgroundColor = "#F0EEE9"
+secondaryBackgroundColor = "#E7E5DF"
+textColor = "#101820"
+linkColor = "#101820"
+borderColor = "#D9D9D6"
 showWidgetBorder = true
-baseRadius = "10px"
-font = "IBM Plex Sans, system-ui, sans-serif"
-headingFont = "IBM Plex Sans Condensed, IBM Plex Sans, sans-serif"
+baseRadius = "6px"
+font = "Geist, system-ui, sans-serif"
+headingFont = "Geist, system-ui, sans-serif"
+codeFont = "Geist Mono, ui-monospace, monospace"
 
 [[theme.fontFaces]]
-family = "IBM Plex Sans"
-url = "app/static/fonts/ibm-plex-sans-latin-400-normal.woff2"
+family = "Geist"
+url = "app/static/fonts/geist-latin-400-normal.woff2"
 weight = 400
 
 [[theme.fontFaces]]
-family = "IBM Plex Sans"
-url = "app/static/fonts/ibm-plex-sans-latin-500-normal.woff2"
+family = "Geist"
+url = "app/static/fonts/geist-latin-500-normal.woff2"
 weight = 500
 
 [[theme.fontFaces]]
-family = "IBM Plex Sans"
-url = "app/static/fonts/ibm-plex-sans-latin-600-normal.woff2"
+family = "Geist"
+url = "app/static/fonts/geist-latin-600-normal.woff2"
 weight = 600
 
 [[theme.fontFaces]]
-family = "IBM Plex Sans Condensed"
-url = "app/static/fonts/ibm-plex-sans-condensed-latin-500-normal.woff2"
+family = "Geist Mono"
+url = "app/static/fonts/geist-mono-latin-400-normal.woff2"
+weight = 400
+
+[[theme.fontFaces]]
+family = "Geist Mono"
+url = "app/static/fonts/geist-mono-latin-500-normal.woff2"
 weight = 500
-
-[[theme.fontFaces]]
-family = "IBM Plex Sans Condensed"
-url = "app/static/fonts/ibm-plex-sans-condensed-latin-600-normal.woff2"
-weight = 600
-
-[[theme.fontFaces]]
-family = "IBM Plex Sans Condensed"
-url = "app/static/fonts/ibm-plex-sans-condensed-latin-700-normal.woff2"
-weight = 700
 
 [server]
 maxUploadSize = 20

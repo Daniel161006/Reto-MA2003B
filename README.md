@@ -52,7 +52,11 @@ El catálogo se lee de `data/processed/DATOS_TEC_clean.csv`. Si no existe, la p�
 
 Para probarla sin los datos reales: `INTERLUB_CSV=tests/datos/interlub_ejemplo.csv uv run streamlit run app/app.py`.
 
-El diseño (colores y letras) está en `.streamlit/config.toml`. Las letras IBM Plex van dentro del proyecto (`app/static/fonts/`, licencia OFL), así que se ven bien aunque no haya internet.
+El diseño (paleta Pantone y letras) está en `.streamlit/config.toml`; el resto de estilos, en el CSS de `app/app.py`. Las letras Geist y Geist Mono van dentro del proyecto (`app/static/fonts/`, licencia OFL), así que se ven bien aunque no haya internet.
+
+Los resultados los dibuja un componente propio (`app/componentes/tablero.js` y `.css`): conserva lo que ya mostró y anima solo lo que cambia (las filas se reacomodan, los porcentajes cuentan y el engrane gira mientras recalcula). Necesita Streamlit 1.67 o más nuevo.
+
+Para poner el logo oficial basta con guardarlo como `app/static/logo.svg` (o `logo.png`); mientras no esté se muestra el nombre.
 
 ### Publicarla con un link (Streamlit Community Cloud)
 

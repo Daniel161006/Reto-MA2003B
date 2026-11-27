@@ -1,6 +1,6 @@
 """Pruebas de la página web (app/app.py) simulando a una persona, con el catálogo ficticio de tests/datos/."""
 
-import re
+import json
 from pathlib import Path
 
 import pytest
@@ -21,12 +21,20 @@ def abrir():
     return AppTest.from_file(str(RAIZ / "app" / "app.py"), default_timeout=30).run()
 
 
+def tablero(at):
+    """Datos que recibe el tablero animado de resultados (el componente; su HTML lo dibuja el navegador)."""
+    for el in at.get("bidi_component"):
+        if el.proto.component_name == "tablero_interlub":
+            return json.loads(el.proto.json)
+    return {"items": []}
+
+
 def codigos(at):
-    return [c for m in at.markdown for c in re.findall(r'<div class="codigo">([^<]+)</div>', m.value)]
+    return [i["codigo"] for i in tablero(at)["items"]]
 
 
 def texto(at):
-    return " ".join(m.value for m in at.markdown)
+    return " ".join([m.value for m in at.markdown] + [json.dumps(tablero(at), ensure_ascii=False)])
 
 
 def test_abre_sin_errores():
