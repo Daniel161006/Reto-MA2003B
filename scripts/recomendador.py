@@ -363,6 +363,131 @@ def comparar(ficha, interlub, recs):
     return tabla.loc[tabla.notna().any(axis=1)]
 
 
+# ---------------------------------------------------------------------------------------------- propiedad por propiedad
+
+CUMPLE = 0.8  # similitud desde la que una propiedad cuenta como ✓ (la misma frontera que _marca)
+NOMBRES = {
+    "nlgi": ("Grado NLGI", ""), "viscosidad_del_aceite_base_a_40c_cst": ("Visc. aceite base a 40 °C", "cSt"),
+    "viscosidad_a_40c_cst": ("Viscosidad a 40 °C", "cSt"), "indice_de_viscosidad": ("Índice de viscosidad", ""),
+    "punto_de_gota_c": ("Punto de gota", "°C"), "punto_de_flama_c": ("Punto de flama", "°C"),
+    "punto_de_soldadura_cuatro_bolas_kgf": ("4 bolas, soldadura", "kgf"),
+    "desgaste_cuatro_bolas_mm": ("4 bolas, desgaste", "mm"), "carga_timken_ok_lb": ("Timken OK", "lb"),
+}
+
+
+def _num(x, unidad=""):
+    """Número con signo menos tipográfico y su unidad: '−20 °C', '220 cSt'."""
+    return (_fmt(x).replace("-", "−") + (f" {unidad}" if unidad else "")).strip()
+
+
+def _dif(a, b, relativa, unidad=""):
+    d = (b - a) / abs(a) * 100 if relativa and a else b - a
+    if abs(d) < 0.05:
+        return "0 %" if relativa else "0"
+    txt = f"{d:+.1f}".rstrip("0").rstrip(".") if relativa else f"{d:+g}"
+    return txt.replace("-", "−") + (" %" if relativa else (f" {unidad}" if unidad else ""))
+
+
+def _estado(sim):
+    return "ok" if sim >= CUMPLE else ("cerca" if sim >= 0.4 else "no")
+
+
+def _banda(tipo_cmp, a, tol, tipo):
+    """Rango del valor Interlub con el que la propiedad sale ✓ (None = sin límite de ese lado)."""
+    if (tipo == ">" and tipo_cmp == "menor_rel") or (tipo == "<" and tipo_cmp.startswith("mayor")):
+        return [None, None]  # con ese signo en la ficha cualquier valor cumple
+    falta = 1 - CUMPLE
+    if tipo_cmp == "nlgi":
+        return [a - falta / 0.7, a + falta / 0.7]
+    if tipo_cmp == "viscosidad":
+        r = PASO_ISO_VG ** (falta / 0.5)
+        return [a / r, a * r]
+    if tipo_cmp == "mayor_abs":
+        return [a - falta * tol, None]
+    if tipo_cmp == "mayor_rel":
+        return [a - falta * tol * abs(a), None]
+    return [None, a + falta * tol * abs(a)]  # menor_rel
+
+
+def propiedades(ficha, prod):
+    """La comparación de una ficha con un producto Interlub, una fila por propiedad que trae la ficha, con lo que
+    necesita la página para dibujarla: valores, diferencia, estado y la banda de valores Interlub que cumplen.
+
+    estado: ok (cumple), cerca (algo distinto), no (no cumple), cambio (espesante o aceite base distintos) o
+    sin (Interlub no tiene el dato). Usa las mismas similitudes y tolerancias que recomendar()."""
+    f = _con_nlgi(ficha.to_frame().T).iloc[0] if "nlgi" not in ficha else ficha
+    filas = []
+
+    def fila(id_, nombre, a_txt, b_txt, dif, estado, a=None, b=None, banda=None, sim=None):
+        filas.append({"id": id_, "propiedad": nombre, "ficha": a_txt, "interlub": b_txt, "diferencia": dif,
+                      "estado": estado, "a": a, "b": b, "banda": banda, "sim": None if sim is None else round(sim, 3)})
+
+    fam = str(f.get("familia", ""))
+    fila("familia", "Tipo", fam.capitalize(), str(prod.get("familia", "")).capitalize(), "Igual", "ok")
+
+    def numerica(col, tipo_cmp, tol):
+        a = f.get(col)
+        if pd.isna(a):
+            return
+        a = float(a)
+        nombre, unidad = NOMBRES[col]
+        tipo = f.get(col + "_tipo")
+        signo = tipo if tipo in (">", "<") else ""
+        a_txt = signo + (_nlgi_txt(a) if col == "nlgi" else _num(a, unidad))
+        b = prod.get(col)
+        if pd.isna(b):
+            fila(col, nombre, a_txt, "—", "—", "sin", a=a)
+            return
+        b = float(b)
+        sim = float(_similitud(tipo_cmp, a, pd.Series([b]), tol).iloc[0])
+        if (tipo == ">" and b >= a) or (tipo == "<" and b <= a):
+            sim = 1.0
+        b_txt = _nlgi_txt(b) if col == "nlgi" else _num(b, unidad)
+        relativa = tipo_cmp in ("viscosidad", "mayor_rel", "menor_rel")
+        fila(col, nombre, a_txt, b_txt, _dif(a, b, relativa, unidad), _estado(sim), a=a, b=b,
+             banda=_banda(tipo_cmp, a, tol, tipo), sim=sim)
+
+    if fam == "grasa":
+        numerica("nlgi", "nlgi", None)
+    for col, nombre in [("espesante", "Espesante"), ("aceite_base", "Aceite base")]:
+        a, b = f.get(col), prod.get(col)
+        if pd.isna(a):
+            continue
+        if pd.isna(b):
+            fila(col, nombre, str(a), "—", "—", "sin")
+        else:
+            fila(col, nombre, str(a), str(b), "Igual" if a == b else "Distinto", "ok" if a == b else "cambio")
+    visc = "viscosidad_del_aceite_base_a_40c_cst" if fam == "grasa" else "viscosidad_a_40c_cst"
+    numerica(visc, "viscosidad", None)
+
+    # temperatura: cada extremo con la misma similitud que _temperatura (arriba pesa más que abajo)
+    for col, nombre, arriba in [(TEMP_COLS[0], "Temp. mínima", False), (TEMP_COLS[1], "Temp. máxima", True)]:
+        a, b = f.get(col), prod.get(col)
+        if pd.isna(a):
+            continue
+        a = float(a)
+        if pd.isna(b):
+            fila(col, nombre, _num(a, "°C"), "—", "—", "sin", a=a)
+            continue
+        b = float(b)
+        falta = max(a - b, 0) if arriba else max(b - a, 0)
+        sim = 0.5 ** (falta / MITAD_VIDA_C) if arriba else min(max(1 - falta / FALTA_ABAJO_CERO, 0), 1)
+        margen = MITAD_VIDA_C * np.log2(1 / CUMPLE) if arriba else (1 - CUMPLE) * FALTA_ABAJO_CERO
+        banda = [a - margen, None] if arriba else [None, a + margen]
+        fila(col, nombre, _num(a, "°C"), _num(b, "°C"), _dif(a, b, False, "°C"), _estado(sim), a=a, b=b,
+             banda=banda, sim=sim)
+
+    if bool(f.get("tiene_registro_nsf")) and pd.notna(f.get("tiene_registro_nsf")):
+        tiene = bool(prod.get("tiene_registro_nsf")) and pd.notna(prod.get("tiene_registro_nsf"))
+        fila("tiene_registro_nsf", "NSF H1", "Requerido", "Sí" if tiene else "No", "Igual" if tiene else "Falta",
+             "ok" if tiene else "no")
+
+    for col, (_, tipo_cmp, tol) in COMPARACIONES.items():
+        if col not in ("nlgi", "viscosidad_del_aceite_base_a_40c_cst", "viscosidad_a_40c_cst"):
+            numerica(col, tipo_cmp, tol)
+    return filas
+
+
 # ---------------------------------------------------------------------------------------------- producto nuevo
 
 UMBRAL_DIRECTO = 0.75  # puntaje desde el que un producto Interlub cuenta como sustituto directo

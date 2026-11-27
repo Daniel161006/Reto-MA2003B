@@ -10,10 +10,19 @@ textColor = "#101820"
 linkColor = "#101820"
 borderColor = "#D9D9D6"
 showWidgetBorder = true
-baseRadius = "6px"
+baseRadius = "8px"
 font = "Geist, system-ui, sans-serif"
 headingFont = "Geist, system-ui, sans-serif"
 codeFont = "Geist Mono, ui-monospace, monospace"
+
+# Barra lateral oscura: la consola donde se captura la ficha (diseño "Instrumento")
+[theme.sidebar]
+backgroundColor = "#1C262E"
+secondaryBackgroundColor = "#101820"
+textColor = "#F0EEE9"
+primaryColor = "#F0EEE9"
+borderColor = "#2C333A"
+linkColor = "#F0EEE9"
 
 [[theme.fontFaces]]
 family = "Geist"
@@ -29,6 +38,11 @@ weight = 500
 family = "Geist"
 url = "app/static/fonts/geist-latin-600-normal.woff2"
 weight = 600
+
+[[theme.fontFaces]]
+family = "Geist Mono"
+url = "app/static/fonts/geist-mono-latin-300-normal.woff2"
+weight = 300
 
 [[theme.fontFaces]]
 family = "Geist Mono"

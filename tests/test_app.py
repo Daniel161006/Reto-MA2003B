@@ -40,7 +40,7 @@ def texto(at):
 def test_abre_sin_errores():
     at = abrir()
     assert not at.exception
-    assert "Recomendador de sustitutos" in texto(at)
+    assert "Ficha de la competencia" in texto(at)
     assert "Aquí aparecen los sustitutos" in texto(at)
 
 
@@ -56,8 +56,11 @@ def test_recomienda_solo_al_llenar_datos():
     at.run()  # sin botón: con solo cambiar los datos ya recomienda
     assert not at.exception and not at.error
     assert codigos(at)[0] == "G-LITIO-2"
-    assert "Sustitutos para Mi grasa" in texto(at)
-    assert "Te recomendamos" in texto(at)
+    assert tablero(at)["referencia"] == "Mi grasa"
+    assert tablero(at)["titular"] == "Te recomendamos"
+    primero = tablero(at)["items"][0]
+    assert primero["props"][0]["id"] == "familia" and primero["texto"].startswith("Recomendador Interlub")
+    assert tablero(at)["csv"]["filas"]
 
 
 def test_se_actualiza_al_cambiar_un_dato():
@@ -87,7 +90,7 @@ def test_sin_datos_no_recomienda():
 def test_grado_alimenticio_solo_nsf():
     at = abrir()
     at.number_input(key="tmax").set_value(150.0)
-    at.checkbox(key="nsf").set_value(True).run()
+    at.toggle(key="nsf").set_value(True).run()
     assert codigos(at) == ["G-ALIM-2"]
 
 
@@ -159,7 +162,7 @@ def test_ejemplo_de_un_clic():
     at.button(key="ej_0").click().run()  # grasa EP para rodamientos
     assert not at.exception
     assert at.number_input(key="tmax").value == 150.0
-    assert "Sustitutos para Grasa EP para rodamientos" in texto(at)
+    assert tablero(at)["referencia"] == "Grasa EP para rodamientos"
     assert codigos(at)[0] == "G-LITIO-2"
 
 
@@ -183,8 +186,20 @@ def test_limpiar_borra_la_ficha():
 def test_confianza_segun_datos_clave():
     at = abrir()
     at.number_input(key="tmax").set_value(150.0).run()
-    assert "Confianza de la comparación: <b>baja</b>" in texto(at)
+    assert "Confianza del cálculo <b>baja</b>" in texto(at)
     at.selectbox(key="nlgi").set_value("2")
     at.number_input(key="visc").set_value(220.0)
     at.run()
-    assert "Confianza de la comparación: <b>alta</b>" in texto(at)
+    assert "Confianza del cálculo <b>alta</b>" in texto(at)
+    assert "3 de 3 datos clave" in texto(at)
+
+
+def test_tablero_trae_bandas_y_diez_opciones():
+    at = abrir()
+    at.button(key="ej_0").click().run()
+    datos = tablero(at)
+    assert 1 <= len(datos["items"]) <= 10
+    estados = {p["estado"] for i in datos["items"] for p in i["props"]}
+    assert estados <= {"ok", "cerca", "no", "cambio", "sin"}
+    visc = next(p for p in datos["items"][0]["props"] if p["id"].startswith("viscosidad"))
+    assert visc["banda"][0] < visc["a"] < visc["banda"][1]

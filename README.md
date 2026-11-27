@@ -54,9 +54,9 @@ Para probarla sin los datos reales: `INTERLUB_CSV=tests/datos/interlub_ejemplo.c
 
 El diseño (paleta Pantone y letras) está en `.streamlit/config.toml`; el resto de estilos, en el CSS de `app/app.py`. Las letras Geist y Geist Mono van dentro del proyecto (`app/static/fonts/`, licencia OFL), así que se ven bien aunque no haya internet.
 
-Los resultados los dibuja un componente propio (`app/componentes/tablero.js` y `.css`): conserva lo que ya mostró y anima solo lo que cambia (las filas se reacomodan, los porcentajes cuentan y el engrane gira mientras recalcula). Necesita Streamlit 1.67 o más nuevo.
+La ficha se captura en la barra lateral oscura (la consola) y los resultados los dibuja un componente propio (`app/componentes/tablero.js` y `.css`, diseño "Instrumento"): la lectura con vernier, la tabla propiedad por propiedad con la banda de valores que cumplen (`recomendador.propiedades`), las otras opciones en una sola escala, la comparativa y lo que hay que revisar antes de proponerla. Elegir otra opción, el top 3/5/10, copiar el resumen y descargar el CSV (⌘S / Ctrl S) pasan en el navegador, sin recalcular. El componente conserva lo que ya mostró y anima solo lo que cambia (la cifra y el vernier se deslizan, los puntos se mueven y el engrane gira mientras recalcula). Necesita Streamlit 1.67 o más nuevo.
 
-Para poner el logo oficial basta con guardarlo como `app/static/logo.svg` (o `logo.png`); mientras no esté se muestra el nombre.
+El logo oficial está en `app/static/logo.png` (para fondo claro) y `app/static/logo-claro.png` (para la consola).
 
 ### Publicarla con un link (Streamlit Community Cloud)
 

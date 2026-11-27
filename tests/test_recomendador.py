@@ -236,3 +236,53 @@ def test_cli_muestra_producto_nuevo(tmp_path, capsys):
     CLI.main([str(ruta), "--interlub", str(DATOS / "interlub_ejemplo.csv")])
     out = capsys.readouterr().out
     assert "PRODUCTO NUEVO" in out and "Temperatura máxima: subir" in out
+
+
+# --- propiedad por propiedad (página web) --------------------------------------------------------------------
+
+
+def _props(ficha_, prod):
+    return {p["id"]: p for p in R.propiedades(ficha_, R._con_nlgi(pd.DataFrame([prod])).iloc[0])}
+
+
+def test_propiedades_igual_cumple_todo():
+    p = _props(_ficha(), _prod("IGUAL"))
+    assert {"familia", "nlgi", "espesante", "aceite_base", "viscosidad_del_aceite_base_a_40c_cst",
+            "temperatura_de_servicio_c_min", "temperatura_de_servicio_c_max"} <= set(p)
+    assert all(x["estado"] == "ok" for x in p.values())
+    assert p["temperatura_de_servicio_c_min"]["ficha"] == "−20 °C"
+
+
+def test_propiedades_estados_y_banda():
+    prod = _prod("OTRO", espesante="poliurea", temperatura_de_servicio_c_max=140, punto_de_gota_c=None,
+                 viscosidad_del_aceite_base_a_40c_cst=460)
+    f = _ficha()
+    f["punto_de_gota_c"] = 280.0
+    p = _props(f, prod)
+    assert p["espesante"]["estado"] == "cambio"
+    assert p["temperatura_de_servicio_c_max"]["estado"] != "ok"  # le faltan 10 °C arriba
+    assert p["temperatura_de_servicio_c_max"]["diferencia"] == "−10 °C"
+    assert p["punto_de_gota_c"]["estado"] == "sin"
+    v = p["viscosidad_del_aceite_base_a_40c_cst"]
+    assert v["estado"] == "no" and v["banda"][0] < 220 < v["banda"][1] < 460
+
+
+def test_propiedades_coinciden_con_las_marcas_del_recomendador(interlub, fichas):
+    """La banda y el estado de cada fila dicen lo mismo que la ✓/~/✗ de recomendar()."""
+    f = ficha(fichas, "FICTIGRASA EP 2")
+    recs, _ = R.recomendar(f, interlub, k=5)
+    cat = R._con_nlgi(interlub)
+    marca = {"ok": "✓", "cerca": "~", "no": "✗", "cambio": "✗"}
+    # etiqueta corta de recomendar() -> nombre de la fila en propiedades()
+    nombre = {R.ETIQUETAS[c]: R.NOMBRES[c][0] if c in R.NOMBRES else c.replace("_", " ").capitalize()
+              for c in R.ETIQUETAS}
+    revisadas = 0
+    for i, fila in recs.iterrows():
+        nuestras = {p["propiedad"]: p for p in R.propiedades(f, cat.loc[i])}
+        for d in fila["detalle"]:
+            if d["propiedad"] == "temperatura de uso":  # aquí se separa en mínima y máxima
+                continue
+            p = nuestras[nombre[d["propiedad"]]]
+            assert marca[p["estado"]] == d["marca"], (fila["codigoproducto"], d, p)
+            revisadas += 1
+    assert revisadas > 5
