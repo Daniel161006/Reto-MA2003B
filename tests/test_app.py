@@ -120,11 +120,121 @@ def test_sin_catalogo_el_panel_sigue_visible(monkeypatch):
     assert not codigos(at)
 
 
+FICHA_JSON = Path(__file__).parent / "datos" / "ficha_ejemplo.json"
+
+
+def componente(at, nombre):
+    return next((json.loads(el.proto.json) for el in at.get("bidi_component")
+                 if el.proto.component_name == nombre), None)
+
+
+def subir(at, nombre, contenido):
+    at.button_group(key="modo").set_value("Subir JSON").run()
+    at.file_uploader[0].set_value((nombre, contenido.encode("utf-8"), "application/json")).run()
+
+
 def test_subir_json_de_ficha():
     at = abrir()
     at.button_group(key="modo").set_value("Subir JSON").run()
     assert not at.exception
-    assert "Sube el JSON" in texto(at)
+    assert "Guarda su respuesta como .json" in texto(at)
+
+
+def test_subir_json_trae_boton_para_copiar_el_prompt():
+    at = abrir()
+    at.button_group(key="modo").set_value("Subir JSON").run()
+    datos = componente(at, "copiar_prompt")
+    assert datos and datos["texto"].startswith("Actúa como analista de datos técnicos")
+    assert "```" not in datos["texto"]
+
+
+@pytest.mark.parametrize("forma", ["lista", "bloque", "sueltos", "envuelto"])
+def test_subir_json_con_varios_productos(forma):
+    registros = json.loads(FICHA_JSON.read_text(encoding="utf-8"))
+    contenido = {
+        "lista": json.dumps(registros),
+        "bloque": "Aquí está el JSON:\n```json\n" + json.dumps(registros, indent=2) + "\n```",
+        "sueltos": ",\n".join(json.dumps(r) for r in registros),
+        "envuelto": json.dumps({"productos": registros}),
+    }[forma]
+    at = abrir()
+    subir(at, "ficha.json", contenido)
+    assert not at.exception
+    assert len(at.selectbox(key="json_producto").options) == 3
+    at.selectbox(key="json_producto").set_value("1:1").run()
+    assert tablero(at)["referencia"] == "FICTIFOOD 2"
+
+
+def test_avisa_si_no_pudo_leer_todos_los_productos():
+    registros = json.loads(FICHA_JSON.read_text(encoding="utf-8"))
+    roto = json.dumps(registros[0]) + ",\n" + json.dumps(registros[1])[:-1] + ",}"  # coma de más en el segundo
+    at = abrir()
+    subir(at, "ficha.json", roto)
+    assert not at.exception
+    assert "solo se pudieron leer 1 de los 2 productos" in texto(at)
+
+
+def test_respuesta_cortada_rescata_lo_completo():
+    completo = json.dumps(json.loads(FICHA_JSON.read_text(encoding="utf-8")), indent=2)
+    corte = completo.index('"valor": "> 260"') + len('"valor": "> 2')  # se corta a la mitad del punto de gota
+    at = abrir()
+    subir(at, "gemini-code.json", completo[:corte])
+    assert not at.exception
+    assert "Respuesta cortada" in texto(at)
+    assert at.selectbox(key="json_producto").options == ["FICTIGRASA EP 2 (incompleto)"]
+    gota = next((p for p in tablero(at)["items"][0]["props"] if p["id"].startswith("punto_de_gota")), None)
+    assert gota is None or gota["ficha"] == "—"  # nunca se queda con un valor a medias ("> 2")
+
+
+def test_cambiar_de_modo_conserva_lo_capturado():
+    at = abrir()
+    at.number_input(key="tmax").set_value(150.0)
+    at.selectbox(key="nlgi").set_value("2").run()
+    subir(at, "ficha.json", FICHA_JSON.read_text(encoding="utf-8"))
+    at.selectbox(key="json_producto").set_value("1:1").run()
+    at.button_group(key="modo").set_value("Autoprueba").run()
+    at.selectbox(key="prueba").set_value("G-SULF-2").run()
+
+    at.button_group(key="modo").set_value("Llenar datos").run()
+    assert at.number_input(key="tmax").value == 150.0
+    assert at.selectbox(key="nlgi").value == "2"
+    at.button_group(key="modo").set_value("Subir JSON").run()
+    assert at.selectbox(key="json_producto").value == "1:1"  # el archivo sigue cargado, con el producto elegido
+    assert tablero(at)["referencia"] == "FICTIFOOD 2"
+    at.button_group(key="modo").set_value("Autoprueba").run()
+    assert at.selectbox(key="prueba").value == "G-SULF-2"
+
+
+def test_otro_archivo_se_suma_a_los_anteriores():
+    at = abrir()
+    subir(at, "ficha.json", FICHA_JSON.read_text(encoding="utf-8"))
+    otro = json.loads(FICHA_JSON.read_text(encoding="utf-8"))[:1]
+    otro[0]["nombre_producto"] = "OTRA GRASA 2"
+    at.file_uploader[0].set_value(("otro.json", json.dumps(otro).encode("utf-8"), "application/json")).run()
+    assert not at.exception
+    opciones = at.selectbox(key="json_producto").options
+    assert len(opciones) == 4 and opciones[-1] == "OTRA GRASA 2"
+    assert tablero(at)["referencia"] == "OTRA GRASA 2"  # queda elegido el producto del archivo nuevo
+
+    # el mismo archivo otra vez no duplica productos
+    at.file_uploader[0].set_value(("otro.json", json.dumps(otro).encode("utf-8"), "application/json")).run()
+    assert len(at.selectbox(key="json_producto").options) == 4
+
+    # quitar un archivo deja los del otro
+    quitar = [b for b in at.button if b.key and b.key.startswith("quitar_")]
+    assert len(quitar) == 2
+    quitar[0].click().run()
+    assert at.selectbox(key="json_producto").options == ["OTRA GRASA 2"]
+
+
+def test_quitar_todos_los_archivos():
+    at = abrir()
+    subir(at, "ficha.json", FICHA_JSON.read_text(encoding="utf-8"))
+    assert at.button(key="limpiar").label == "Quitar todos los archivos"
+    at.button(key="limpiar").click().run()
+    assert not at.exception
+    assert not any(s.key == "json_producto" for s in at.selectbox)
+    assert len(at.file_uploader) == 1
 
 
 def test_avisa_cambio_de_espesante():
@@ -145,6 +255,35 @@ def test_propone_producto_nuevo_si_nadie_cumple():
     assert "Especificación para sustituir" in texto(at)
     assert "De qué producto partir" in texto(at)
     assert any("especificación" in b.label.lower() for b in at.get("download_button"))
+    assert 'class="nuevo-modelo"' not in texto(at)  # 6 grasas no alcanzan para la regresión
+
+
+def test_producto_nuevo_dice_que_cambio_predice_la_regresion(tmp_path, monkeypatch):
+    import numpy as np
+    import pandas as pd
+
+    # catálogo de prueba repetido 10 veces con aceite base al azar y ruido en el punto de gota: 60 grasas
+    rng = np.random.default_rng(3)
+    copias = []
+    for i in range(10):
+        c = pd.read_csv(CATALOGO)
+        c["codigoproducto"] += f"-{i}"
+        grasa = c["familia"] == "grasa"
+        c.loc[grasa, "aceite_base"] = rng.choice(["mineral", "pao", "ester"], grasa.sum())
+        c.loc[grasa, "punto_de_gota_c"] = (c.loc[grasa, "punto_de_gota_c"] + rng.normal(0, 5, grasa.sum())).round()
+        copias.append(c)
+    ruta = tmp_path / "catalogo.csv"
+    pd.concat(copias).to_csv(ruta, index=False)
+    monkeypatch.setenv("INTERLUB_CSV", str(ruta))
+
+    at = abrir()
+    at.selectbox(key="nlgi").set_value("2")
+    at.number_input(key="tmax").set_value(230.0)
+    at.number_input(key="gota_v").set_value(290.0)
+    at.run()
+    assert not at.exception
+    assert 'class="nuevo-modelo"' in texto(at)
+    assert "Qué cambio predice el modelo" in texto(at) and "IC 95 %" in texto(at)
 
 
 def test_no_propone_nuevo_si_hay_sustituto_directo():

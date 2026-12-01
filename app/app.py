@@ -14,8 +14,8 @@ Diseño "Instrumento": la ficha se captura en la barra lateral oscura y los resu
 import csv
 import html
 import io
-import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -31,6 +31,7 @@ sys.path.insert(0, str(RAIZ / "scripts"))
 
 import fichas_pdf as F  # noqa: E402
 import recomendador as R  # noqa: E402
+import regresion as RG  # noqa: E402
 
 CATALOGO = Path(os.environ.get("INTERLUB_CSV", RAIZ / "data/processed/DATOS_TEC_clean.csv"))
 NLGI = {"000": -2, "00": -1, "0": 0, "1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6}
@@ -80,6 +81,54 @@ _tablero = st.components.v2.component(
     "tablero_interlub",
     js=(COMPONENTES / "tablero.js").read_text(encoding="utf-8"),
     css=(COMPONENTES / "tablero.css").read_text(encoding="utf-8"),
+)
+
+# Prompt para que la IA pase un PDF a JSON: el bloque ```text de scripts/prompts/extraccion_pdfs.md (una sola fuente)
+_md_prompt = RAIZ / "scripts" / "prompts" / "extraccion_pdfs.md"
+_m = re.search(r"## Prompt\s*```text\n(.*?)```", _md_prompt.read_text(encoding="utf-8"), re.DOTALL) \
+    if _md_prompt.exists() else None
+PROMPT_IA = _m[1].strip() if _m else ""
+
+# Botón de copiar: Streamlit no trae uno que copie un texto oculto, así que es un componente mínimo
+_copiar = st.components.v2.component(
+    "copiar_prompt",
+    html=('<button type="button"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" '
+          'stroke-width="1.4" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/>'
+          '<path d="M10.5 3.5v-.5a1 1 0 0 0-1-1H3a1 1 0 0 0-1 1v6.5a1 1 0 0 0 1 1h.5"/></svg>'
+          '<span>Copiar prompt para la IA</span></button>'),
+    css=f"""
+button {{ display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 36px;
+  padding: 0 14px; border: 1px solid {LINEA_OSC}; border-radius: 8px; background: transparent; color: {LIENZO};
+  font: 500 13px 'Geist', system-ui, sans-serif; cursor: pointer; transition: border-color 180ms {CURVA}, color 180ms {CURVA}; }}
+button:hover {{ border-color: {GRIS}; }}
+button:active {{ transform: translateY(1px); }}
+button:focus-visible {{ outline: 2px solid {SENAL}; outline-offset: 2px; }}
+button.hecho {{ border-color: {VERDE}; color: #7FD3A8; }}
+""",
+    js="""
+export default function (c) {
+  const b = c.parentElement.querySelector("button");
+  const t = b.querySelector("span");
+  b.__texto = c.data?.texto ?? "";
+  if (b.__listo) return;
+  b.__listo = true;
+  b.addEventListener("click", async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(b.__texto); ok = true; } catch {
+      const ta = Object.assign(document.createElement("textarea"), { value: b.__texto });
+      ta.style.cssText = "position:fixed;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand("copy"); } catch { ok = false; }
+      ta.remove();
+    }
+    t.textContent = ok ? "Copiado" : "No se pudo copiar";
+    b.classList.toggle("hecho", ok);
+    clearTimeout(b.__t);
+    b.__t = setTimeout(() => { t.textContent = "Copiar prompt para la IA"; b.classList.remove("hecho"); }, 2200);
+  });
+}
+""",
 )
 
 CSS = f"""
@@ -212,6 +261,19 @@ section[data-testid="stSidebar"] .block-container, [data-testid="stSidebarConten
 [data-testid="stSidebar"] .stButton button:hover {{ border-color: {GRIS}; color: {LIENZO}; }}
 [data-testid="stSidebar"] .stButton button p {{ font-size: 13px; font-weight: 500; }}
 [data-testid="stSidebar"] [data-testid="stFileUploaderDropzone"] {{ background: {POZO}; border: 1px dashed {LINEA_OSC}; }}
+.archivo {{ display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 40px;
+           padding: 8px 12px; background: {POZO}; border: 1px solid {LINEA_OSC}; border-radius: 8px; }}
+.archivo span:first-child {{ font-size: 13px; color: {LIENZO}; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }}
+.archivo .m {{ font-size: 11px; color: {GRIS}; white-space: nowrap; flex-shrink: 0; min-width: auto !important; }}
+[data-testid="stSidebar"] [class*="st-key-quitar_"] button {{ width: 40px; height: 40px; min-height: 40px; padding: 0;
+  color: {GRIS}; }}
+[data-testid="stSidebar"] [class*="st-key-quitar_"] button:hover {{ color: {LIENZO}; }}
+[class*="st-key-fila_"] {{ flex-wrap: nowrap !important; }}
+[class*="st-key-fila_"] > [data-testid="stElementContainer"]:first-child {{ flex: 1 1 auto; min-width: 0; width: auto !important; }}
+[class*="st-key-fila_"] > [data-testid="stElementContainer"]:first-child * {{ min-width: 0; }}
+/* avisos dentro de la consola oscura */
+[data-testid="stSidebar"] .aviso {{ color: #A3A5A4; border-color: {LINEA_OSC}; }}
+[data-testid="stSidebar"] .aviso b {{ color: {LIENZO}; }}
 
 /* =====================================================================  área principal */
 .ruta {{ display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap;
@@ -277,6 +339,18 @@ table.req th {{ text-align: left; font-weight: 400; color: {ACERO}; width: 48%; 
 table.req td {{ padding: 8px 0; border-bottom: 1px solid {LINEA}; font-family: 'Geist Mono', monospace; font-size: 13px; }}
 .base {{ display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }}
 .base .codigo-base {{ font-family: 'Geist Mono', monospace; font-size: 20px; letter-spacing: -.04em; }}
+/* predicción del punto de gota: ocupa todo el ancho debajo de las dos columnas */
+.nuevo-modelo {{ padding: 18px 28px 22px; border-top: 1px solid {LINEA}; }}
+.modelo-res {{ font-size: 14px; color: {TINTA}; margin: 0 0 12px; max-width: 78ch; line-height: 1.5; }}
+.tabla-mod {{ overflow-x: auto; }}
+table.req.mod {{ min-width: 560px; }}
+table.req.mod thead th {{ font-family: 'Geist Mono', monospace; font-size: 11px; letter-spacing: .06em;
+  text-transform: uppercase; color: {ACERO}; padding: 0 0 6px; width: auto; }}
+table.req.mod tbody th {{ width: 46%; color: {TINTA}; padding-right: 12px; }}
+table.req.mod td {{ white-space: nowrap; padding-right: 12px; }}
+table.req.mod .ic {{ color: {GRIS}; }}
+table.req.mod td.ok {{ color: {VERDE}; }} table.req.mod td.mid {{ color: #9A6A12; }} table.req.mod td.no {{ color: {ROJO}; }}
+table.req.mod tbody tr:first-child th, table.req.mod tbody tr:first-child td {{ background: rgba(16,24,32,.03); }}
 details.mas summary {{ cursor: pointer; color: {TINTA}; font-size: 13px; font-weight: 500; margin-top: 10px;
                       width: fit-content; transition: color 180ms {CURVA}; }}
 details.mas summary:hover {{ color: {ACERO}; }}
@@ -524,6 +598,59 @@ def limpiar():
         st.session_state.pop(k, None)
 
 
+def limpiar_modo():
+    """Botón "Limpiar ficha": borra solo lo del modo que se está viendo."""
+    modo = st.session_state.get("modo", MODOS[0])
+    if modo == MODOS[0]:
+        limpiar()
+    elif modo == MODOS[1]:
+        quitar_json()
+    else:
+        st.session_state.pop("prueba", None)
+
+
+def conservar_estado():
+    """Streamlit borra el valor de un widget en cuanto deja de dibujarse, así que al pasar a otro modo se perdía la
+    ficha. Reasignarlo en cada corrida lo vuelve estado propio de la página y sobrevive al cambio de modo."""
+    for k in [*CAMPOS, "familia", "json_producto", "prueba"]:
+        if k in st.session_state:
+            st.session_state[k] = st.session_state[k]
+
+
+def guardar_json(clave):
+    """Los archivos subidos se suman a la lista (no reemplazan a los anteriores) y se guardan sus bytes: el cargador
+    de archivos no se puede restaurar al volver al modo. Se elige el primer producto del archivo nuevo."""
+    archivos = st.session_state.setdefault("json_archivos", [])
+    errores, nuevo = [], None
+    for a in st.session_state.get(clave) or []:
+        datos = a.getvalue()
+        if any(x["datos"] == datos for x in archivos):
+            continue  # el mismo archivo dos veces no duplica sus productos
+        try:
+            leer_fichas(datos)
+        except Exception as err:  # noqa: BLE001 - cualquier problema de formato se explica sin tumbar la página
+            errores.append((a.name, str(err)))
+            continue
+        st.session_state["json_n"] = n = st.session_state.get("json_n", 0) + 1
+        archivos.append({"id": n, "nombre": a.name, "datos": datos})
+        nuevo = nuevo or n
+    if nuevo:
+        st.session_state["json_producto"] = f"{nuevo}:0"
+    st.session_state["json_errores"] = errores
+    st.session_state["json_carga"] = st.session_state.get("json_carga", 0) + 1  # cargador nuevo y vacío
+
+
+def quitar_archivo(id_):
+    st.session_state["json_archivos"] = [a for a in st.session_state.get("json_archivos", []) if a["id"] != id_]
+    if str(st.session_state.get("json_producto", "")).startswith(f"{id_}:"):
+        st.session_state.pop("json_producto", None)
+
+
+def quitar_json():
+    for k in ("json_archivos", "json_producto"):
+        st.session_state.pop(k, None)
+
+
 def cargar_ejemplo(nombre):
     limpiar()
     st.session_state["modo"] = MODOS[0]
@@ -647,25 +774,69 @@ def formulario(cat):
     return (ficha if hay else None), (confianza(ficha, es_grasa) if hay else "")
 
 
+@st.cache_data(show_spinner=False)
+def leer_fichas(datos):
+    """Bytes del archivo -> (fichas normalizadas, productos que se ven en el texto, nombre del producto que quedó a
+    medias si la respuesta de la IA viene cortada). Lanza si no se puede leer."""
+    registros = F.leer_registros(datos)
+    incompleto = next((r["nombre_producto"] for r in registros if r.get("_incompleto")), None)
+    fichas = F.normalizar(registros)
+    vistos = datos.decode("utf-8-sig", errors="ignore").count('"nombre_producto"')
+    return fichas.sort_values("vigente", ascending=False, kind="stable").reset_index(drop=True), vistos, incompleto
+
+
 def subir_json():
-    archivo = st.file_uploader("JSON de la ficha técnica", type="json", key="json",
-                               help="El que devuelve la IA al leer el PDF con el prompt de scripts/prompts/extraccion_pdfs.md")
-    if archivo is None:
-        st.markdown(ayuda("¿Qué archivo subo?", "Sube el JSON que sacó la IA del PDF. Si trae varios productos, "
-                          "eliges cuál comparar."), unsafe_allow_html=True)
+    if PROMPT_IA:
+        _copiar(data={"texto": PROMPT_IA}, key="copiar_prompt", height="content")
+    st.markdown(ayuda("¿Cómo saco el JSON?", "Copia el prompt y pégalo en Claude (u otra IA que lea PDFs) junto con "
+                      "la ficha técnica en PDF. Guarda su respuesta como .json y súbela aquí. Si la ficha trae varios "
+                      "grados o productos, eliges cuál comparar."), unsafe_allow_html=True)
+
+    for nombre, err in st.session_state.pop("json_errores", []):
+        nota(f"No encontré productos en {e(nombre)} ({e(err)}). Revisa que sea la respuesta de la IA con el prompt "
+             "de arriba.", "rojo")
+
+    # cada archivo subido: su ficha, con botón para quitarlo; el desplegable junta los productos de todos
+    archivos = st.session_state.get("json_archivos", [])
+    productos = {}  # "id:fila" -> (archivo, fichas, fila, incompleto)
+    for a in archivos:
+        fichas, vistos, incompleto = leer_fichas(a["datos"])
+        with st.container(horizontal=True, vertical_alignment="center", gap="small", key=f"fila_{a['id']}"):
+            st.markdown(f'<div class="archivo"><span>{e(a["nombre"])}</span><span class="m">{len(fichas)} '
+                        f'{"producto" if len(fichas) == 1 else "productos"}</span></div>', unsafe_allow_html=True)
+            st.button(":material/close:", key=f"quitar_{a['id']}", on_click=quitar_archivo, args=(a["id"],),
+                      help=f"Quitar {a['nombre']}", width="content")
+        if incompleto:
+            nota(f"{e(a['nombre'])} termina a la mitad: la IA no acabó su respuesta. Se leyó hasta el último dato "
+                 f"completo, así que a {e(incompleto)} le pueden faltar datos del final y puede que falten productos "
+                 "que venían después. Pídele a la IA que te dé la respuesta completa.", "ambar", "Respuesta cortada")
+        elif vistos > len(fichas):
+            nota(f"De {e(a['nombre'])} solo se pudieron leer {len(fichas)} de los {vistos} productos. A los demás les "
+                 "falta algo del formato JSON (una coma o un corchete): pídele a la IA que lo corrija.", "ambar")
+        for i in range(len(fichas)):
+            productos[f"{a['id']}:{i}"] = (a["nombre"], fichas, i, incompleto)
+
+    st.file_uploader("Añadir otro JSON" if archivos else "JSON de la ficha técnica", type=["json", "txt"],
+                     accept_multiple_files=True, key=(clave := f"json_{st.session_state.get('json_carga', 0)}"),
+                     on_change=guardar_json, args=(clave,),
+                     help="La respuesta de la IA, tal cual: una lista de productos, aunque venga en un bloque "
+                          "```json o con texto alrededor. Cada archivo que subas se suma a la lista.")
+    if not productos:
         return None
-    try:
-        registros = json.load(archivo)
-        fichas = F.normalizar([registros] if isinstance(registros, dict) else registros)
-    except Exception as err:  # noqa: BLE001 - cualquier problema de formato se explica sin tumbar la página
-        nota(f"Ese archivo no tiene el formato esperado ({e(err)}). Revisa que sea la lista JSON que devolvió "
-             "la IA, sin texto antes ni después.", "rojo")
-        return None
-    fichas = fichas.sort_values("vigente", ascending=False, kind="stable").reset_index(drop=True)
-    vigente = dict(zip(fichas["nombre_producto"], fichas["vigente"]))
-    nombre = st.selectbox("Producto de la ficha", fichas["nombre_producto"], key="json_producto",
-                          format_func=lambda n: n + ("" if vigente[n] else " (reemplazado)"))
-    return fichas.loc[fichas["nombre_producto"] == nombre].iloc[0]
+
+    nombres = [f.at[i, "nombre_producto"] for _, f, i, _ in productos.values()]
+
+    def etiqueta(k):
+        archivo, f, i, incompleto = productos[k]
+        n = f.at[i, "nombre_producto"]
+        return (n + ("" if f.at[i, "vigente"] else " (reemplazado)") + (" (incompleto)" if n == incompleto else "")
+                + (f" · {archivo}" if nombres.count(n) > 1 else ""))  # mismo producto en dos archivos
+
+    if st.session_state.get("json_producto") not in productos:
+        st.session_state.pop("json_producto", None)
+    k = st.selectbox("Producto de la ficha", list(productos), key="json_producto", format_func=etiqueta)
+    _, fichas, i, _ = productos[k]
+    return fichas.iloc[i]
 
 
 def producto_interlub(cat):
@@ -673,7 +844,10 @@ def producto_interlub(cat):
         st.markdown('<p class="panel-sub">Para la autoprueba hace falta el catálogo de Interlub.</p>',
                     unsafe_allow_html=True)
         return None
-    cod = st.selectbox("Producto Interlub", cat["codigoproducto"].astype(str), key="prueba")
+    codigos_ = cat["codigoproducto"].astype(str)
+    if st.session_state.get("prueba") not in set(codigos_):
+        st.session_state.pop("prueba", None)
+    cod = st.selectbox("Producto Interlub", codigos_, key="prueba")
     st.markdown(ayuda("¿Para qué sirve?", "Sirve para revisar el recomendador: el mismo producto debe salir en "
                       "primer lugar."), unsafe_allow_html=True)
     ficha = cat.loc[cat["codigoproducto"].astype(str) == cod].iloc[0].copy()
@@ -688,6 +862,7 @@ def consola(cat):
                     '<div class="con-tit"><h2>Ficha de la competencia</h2>'
                     '<p>Captura lo que traiga la ficha. Los resultados se actualizan solos.</p></div>',
                     unsafe_allow_html=True)
+        conservar_estado()
         if st.session_state.get("modo") not in MODOS:
             st.session_state["modo"] = MODOS[0]
         modo = st.segmented_control("Cómo quieres dar la ficha", MODOS, key="modo",
@@ -702,13 +877,107 @@ def consola(cat):
                 ficha = producto_interlub(cat)
         if medidor:
             st.markdown(medidor, unsafe_allow_html=True)
-        st.button("Limpiar ficha", key="limpiar", on_click=limpiar)
+        etiqueta = "Quitar todos los archivos" if modo == MODOS[1] and st.session_state.get("json_archivos") \
+            else "Limpiar ficha"
+        st.button(etiqueta, key="limpiar", on_click=limpiar_modo)
     return ficha
 
 
 # ------------------------------------------------------------------ resultados
 
-def tarjeta_nuevo(ficha, prop, hay_recs):
+MIN_GRASAS_MODELO = 40  # con menos grasas completas la regresión del punto de gota no es confiable
+
+
+@st.cache_data(show_spinner=False)
+def modelo_gota(cat):
+    """Regresión lineal del punto de gota (scripts/regresion.py). None si el catálogo trae muy pocas grasas."""
+    return RG.ajustar(cat) if len(RG.datos(cat)) >= MIN_GRASAS_MODELO else None
+
+
+def prediccion_gota(ficha, cat, prop):
+    """Qué cambio de la grasa base alcanza el punto de gota de la ficha, según la regresión. Devuelve
+    (tabla ordenada, modelo, recomendado) o None si no aplica (aceite, sin base o sin modelo)."""
+    if prop["base"] is None or ficha.get("familia") != "grasa":
+        return None
+    modelo = modelo_gota(cat)
+    if modelo is None:
+        return None
+    base = cat.loc[cat["codigoproducto"] == prop["base"]].iloc[0]
+    tabla = RG.modificaciones(modelo, base, ficha=ficha)
+    if tabla.empty:
+        return None
+    tabla, recomendado = RG.ordenar(tabla)
+    return tabla, modelo, recomendado
+
+
+def _c(x, signo=False):
+    return f"{x:+.0f} °C" if signo else f"{x:.0f} °C"
+
+
+def resumen_gota(pred, base):
+    """La frase que dice qué cambiar, en texto plano (la usan la tarjeta y la descarga)."""
+    tabla, _, rec = pred
+    obj, medido = tabla.attrs["objetivo"], tabla.attrs["medido_base"]
+    hoy = f"{'304 °C o más' if tabla.attrs['base_en_tope'] else _c(medido)}"
+    inicio = tabla.iloc[0]
+    if obj is None:
+        return f"La ficha no trae punto de gota. {base} tiene {hoy}; esto es cuánto lo movería cada cambio."
+    if tabla.attrs["objetivo_sobre_tope"]:
+        return (f"La ficha pide {_c(obj)}, más que el tope que registra el catálogo (304 °C): con estos datos no se "
+                "puede confirmar ningún cambio. Hay que medirlo en el laboratorio.")
+    if inicio["cumple"]:
+        ajuste = "" if inicio["cambio"] == "Sin cambios" else f" aun después de {inicio['cambio'][0].lower()}{inicio['cambio'][1:]}"
+        return (f"{base} ya llega al punto de gota que pide la ficha ({hoy} contra {_c(obj)}){ajuste}: por esta "
+                "propiedad no hace falta cambiar el espesante ni el aceite base.")
+    if rec is None:
+        return (f"Para llegar a {_c(obj)} (hoy {hoy}) ningún cambio de espesante o aceite base alcanza según el "
+                "modelo: habría que combinar cambios o reformular.")
+    margen = ("con margen: incluso el extremo bajo del intervalo llega" if rec["cumple_seguro"] else
+              "sin margen: el extremo bajo del intervalo queda por debajo, confírmalo en laboratorio")
+    ojo = (" Ojo: con este cambio el espesante o el aceite base ya no es el de la ficha, así que el cliente tendría "
+           "que limpiar el equipo o probar la compatibilidad." if rec["se_aleja_de_la_ficha"] else "")
+    return (f"Para llegar a {_c(obj)} (hoy {hoy}): {rec['cambio'][0].lower()}{rec['cambio'][1:]}. El modelo estima "
+            f"{_c(rec['efecto_c'], True)} (IC 95 %: {_c(rec['ic_bajo_c'], True)} a {_c(rec['ic_alto_c'], True)}), "
+            f"unos {_c(rec['esperado_c'])}, {margen}.{ojo}")
+
+
+def estado_gota(fila, tabla):
+    if tabla.attrs["objetivo"] is None or tabla.attrs["objetivo_sobre_tope"]:
+        return "", ""
+    if fila["cumple_seguro"]:
+        return "ok", "Cumple"
+    if fila["cumple"]:
+        return "mid", "Sin margen"
+    return "no", "No llega"
+
+
+def bloque_gota(pred, base):
+    """Sección de la tarjeta con la predicción del punto de gota para cada modificación de la base."""
+    tabla, modelo, _ = pred
+    filas = ""
+    for _, f in tabla.iterrows():
+        clase, estado = estado_gota(f, tabla)
+        esperado = f"≥ {RG.TOPE:g} °C" if f["en_tope"] else _c(f["esperado_c"])
+        efecto = "—" if f["cambio"] == "Sin cambios" else (
+            f'{_c(f["efecto_c"], True)} <span class="ic">({f["ic_bajo_c"]:+.0f} a {f["ic_alto_c"]:+.0f})</span>')
+        filas += (f'<tr><th scope="row">{e(f["cambio"])}</th><td>{efecto}</td><td>{esperado}</td>'
+                  f'<td class="{clase}">{estado}</td></tr>')
+    como = (f"Regresión lineal con las {int(modelo.nobs)} grasas del catálogo: el punto de gota según espesante, "
+            f"aceite base, grado NLGI y viscosidad del aceite base (R² ajustado {modelo.rsquared_adj:.2f}). El efecto "
+            "de cada cambio se suma al punto de gota medido de la base; entre paréntesis, el intervalo de confianza "
+            "al 95 %. Primero se ajusta la base a lo que exige la ficha (NLGI y viscosidad). Se recomienda el cambio "
+            "que llega con margen, sin cambiar el espesante ni el aceite base de la ficha si se puede, y con el "
+            "intervalo más angosto (el que más grasas del catálogo respaldan). Es una asociación "
+            "observada en el catálogo, no una fórmula: confírmalo en laboratorio. Detalle en "
+            "notebooks/04_regresion.ipynb.")
+    return (f'<div class="nuevo-modelo"><h4 class="u">Qué cambio predice el modelo · punto de gota</h4>'
+            f'<p class="modelo-res">{e(resumen_gota(pred, base))}</p>'
+            f'<div class="tabla-mod"><table class="req mod"><thead><tr><th scope="col">Modificación</th>'
+            f'<th scope="col">Efecto (IC 95 %)</th><th scope="col">Esperado</th><th scope="col"></th></tr></thead>'
+            f'<tbody>{filas}</tbody></table></div>{ayuda("¿Cómo se calcula?", e(como))}</div>')
+
+
+def tarjeta_nuevo(ficha, prop, hay_recs, pred=None):
     intro = ("Ningún producto Interlub cumple con lo que pide la ficha. Esta es la especificación de un producto "
              "nuevo que sí lo haría, para revisarla con el equipo de desarrollo." if not hay_recs else
              "Ningún producto Interlub es un sustituto directo. Si conviene tener uno, esta es la especificación de "
@@ -732,10 +1001,11 @@ def tarjeta_nuevo(ficha, prop, hay_recs):
             f'para sustituir a {e(ficha["nombre_producto"])}</span><h3>Producto nuevo</h3>'
             f'{ayuda("¿Por qué un producto nuevo?", intro)}</div><span class="nuevo-tag">Por desarrollar</span></div>'
             f'<div class="nuevo-cuerpo"><div><h4 class="u">Lo que debe cumplir</h4><table class="req"><tbody>{req}'
-            f'</tbody></table></div><div>{partida}</div></div></div>')
+            f'</tbody></table></div><div>{partida}</div></div>'
+            f'{bloque_gota(pred, prop["base"]) if pred else ""}</div>')
 
 
-def texto_especificacion(ficha, prop):
+def texto_especificacion(ficha, prop, pred=None):
     """La misma propuesta en texto, para descargarla y compartirla."""
     lineas = [f"Especificación de producto nuevo para sustituir a {ficha['nombre_producto']}", "",
               "Lo que debe cumplir:"]
@@ -746,15 +1016,27 @@ def texto_especificacion(ficha, prop):
             lineas += ["", "Qué hay que cambiarle:"] + [f"- {c}" for c in prop["cambios"]]
     if prop["pistas"]:
         lineas += ["", "Qué muestra el catálogo:"] + [f"- {c}" for c in prop["pistas"]]
+    if pred:
+        tabla, modelo, _ = pred
+        lineas += ["", "Qué cambio predice el modelo (punto de gota):", resumen_gota(pred, prop["base"])]
+        for _, f in tabla.iterrows():
+            esperado = f"≥ {RG.TOPE:g} °C" if f["en_tope"] else _c(f["esperado_c"])
+            estado = estado_gota(f, tabla)[1]
+            efecto = ("" if f["cambio"] == "Sin cambios" else
+                      f"{_c(f['efecto_c'], True)} (IC 95 %: {f['ic_bajo_c']:+.0f} a {f['ic_alto_c']:+.0f}), ")
+            lineas.append(f"- {f['cambio']}: {efecto}esperado {esperado}" + (f". {estado}" if estado else ""))
+        lineas.append(f"  Regresión lineal con {int(modelo.nobs)} grasas del catálogo (R² ajustado "
+                      f"{modelo.rsquared_adj:.2f}). Asociación en el catálogo: confirmar en laboratorio.")
     lineas += ["", "Generado por el Recomendador Interlub (reto MA2003B). Validar con el equipo técnico."]
     return "\n".join(lineas)
 
 
 def mostrar_nuevo(ficha, cat, recs, num_sec):
     prop = R.propuesta_nuevo(ficha, cat, recs)
+    pred = prediccion_gota(ficha, cat, prop)
     seccion(num_sec, "Producto nuevo", "Ninguno llega a sustituto directo. Esto es lo que tendría que cumplir uno.")
-    st.markdown(tarjeta_nuevo(ficha, prop, not recs.empty), unsafe_allow_html=True)
-    st.download_button("Descargar especificación", texto_especificacion(ficha, prop).encode("utf-8"),
+    st.markdown(tarjeta_nuevo(ficha, prop, not recs.empty, pred), unsafe_allow_html=True)
+    st.download_button("Descargar especificación", texto_especificacion(ficha, prop, pred).encode("utf-8"),
                        file_name="especificacion_producto_nuevo.txt", mime="text/plain", key="desc_nuevo",
                        icon=":material/download:")
 

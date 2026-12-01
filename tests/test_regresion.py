@@ -1,0 +1,125 @@
+"""Pruebas de scripts/regresion.py con un catálogo sintético cuyos efectos se conocen de antemano."""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import regresion as RG
+
+EFECTOS = {"complejo de litio": 0.0, "complejo sulfonato de calcio": 35.0, "poliurea": -20.0,
+           "mineral": 0.0, "pao": 5.0, "ester": -15.0}
+B_NLGI, B_LOGV = 20.0, -4.0
+
+
+@pytest.fixture(scope="module")
+def catalogo():
+    rng = np.random.default_rng(7)
+    n = 160
+    esp = rng.choice(["complejo de litio", "complejo sulfonato de calcio", "poliurea"], n)
+    ace = rng.choice(["mineral", "pao", "ester"], n)
+    nlgi = rng.choice([0.0, 1.0, 2.0, 3.0], n)
+    visc = np.exp(rng.uniform(np.log(50), np.log(1000), n))
+    gota = (200 + np.vectorize(EFECTOS.get)(esp) + np.vectorize(EFECTOS.get)(ace) + B_NLGI * nlgi
+            + B_LOGV * np.log(visc) + rng.normal(0, 4, n))
+    return pd.DataFrame({"codigoproducto": [f"G-{i}" for i in range(n)], "familia": "grasa", "espesante": esp,
+                         "aceite_base": ace, "grado_nlgi_por_penetracion": nlgi,
+                         "viscosidad_del_aceite_base_a_40c_cst": visc, "punto_de_gota_c": gota.round()})
+
+
+@pytest.fixture(scope="module")
+def modelo(catalogo):
+    return RG.ajustar(catalogo)
+
+
+def base(catalogo, **cambios):
+    fila = catalogo.iloc[0].copy()
+    fila.update(pd.Series({"espesante": "complejo de litio", "aceite_base": "mineral",
+                           "grado_nlgi_por_penetracion": 2.0, "viscosidad_del_aceite_base_a_40c_cst": 220.0,
+                           "punto_de_gota_c": 230.0, **cambios}))
+    return fila
+
+
+def test_recupera_los_efectos(modelo):
+    p = modelo.params
+    assert p["espesante: complejo sulfonato de calcio"] == pytest.approx(35, abs=3)
+    assert p["espesante: poliurea"] == pytest.approx(-20, abs=3)
+    assert p["aceite_base: ester"] == pytest.approx(-15, abs=3)
+    assert p["nlgi"] == pytest.approx(B_NLGI, abs=2)
+    assert modelo.rsquared > 0.9
+
+
+def test_niveles_con_la_referencia_primero(modelo):
+    nv = RG.niveles(modelo)
+    assert nv["espesante"][0] == "complejo de litio" and set(nv["espesante"]) == {
+        "complejo de litio", "complejo sulfonato de calcio", "poliurea"}
+    assert nv["aceite_base"][0] == "mineral"
+
+
+def test_valida_mejor_que_el_promedio(catalogo):
+    v = RG.validar(catalogo, k=4)
+    assert len(v) == 4
+    assert (v["rmse_modelo"] < v["rmse_promedio"]).all()
+
+
+def test_dice_que_cambio_alcanza_el_objetivo(catalogo, modelo):
+    t = RG.modificaciones(modelo, base(catalogo), objetivo=255)
+    fila = t.set_index("cambio")
+    sulf = fila.loc["Espesante complejo de litio → complejo sulfonato de calcio"]
+    assert sulf["efecto_c"] == pytest.approx(35, abs=3)
+    assert sulf["esperado_c"] == pytest.approx(230 + sulf["efecto_c"])
+    assert sulf["cumple"] and sulf["cumple_seguro"]
+    assert not fila.loc["Espesante complejo de litio → poliurea", "cumple"]
+    assert t.iloc[0]["cambio"] == "Sin cambios" and t.iloc[0]["efecto_c"] == 0
+
+
+def test_primero_ajusta_lo_que_pide_la_ficha(catalogo, modelo):
+    ficha = pd.Series({"grado_nlgi_por_penetracion": 3.0, "viscosidad_del_aceite_base_a_40c_cst": 220.0,
+                       "punto_de_gota_c": 240.0})
+    t = RG.modificaciones(modelo, base(catalogo), ficha=ficha)
+    assert t.attrs["objetivo"] == 240
+    assert t.iloc[0]["cambio"] == "Ajustar a la ficha (NLGI 2 → 3)"
+    assert t.iloc[0]["efecto_c"] == pytest.approx(modelo.params["nlgi"])
+    assert t.iloc[1]["cambio"].endswith("+ ajustar a la ficha")
+
+
+def test_objetivo_sobre_el_tope_no_se_puede_confirmar(catalogo, modelo):
+    t = RG.modificaciones(modelo, base(catalogo, punto_de_gota_c=304.0), objetivo=318)
+    assert t.attrs["objetivo_sobre_tope"] and t.attrs["base_en_tope"]
+    assert t["cumple"].isna().all()
+    assert (t["esperado_c"] <= RG.TOPE).all()
+
+
+def test_sin_tabla_para_aceites_o_espesantes_desconocidos(catalogo, modelo):
+    assert RG.modificaciones(modelo, base(catalogo, familia="aceite")).empty
+    assert RG.modificaciones(modelo, base(catalogo, espesante="bentonita")).empty
+
+
+def test_tobit_con_tope(catalogo):
+    con_tope = catalogo.assign(punto_de_gota_c=catalogo["punto_de_gota_c"].clip(upper=RG.TOPE))
+    t = RG.comparar_tobit(con_tope)
+    assert {"ols", "tobit"} <= set(t.columns)
+    assert t.loc["espesante: complejo sulfonato de calcio", "tobit"] == pytest.approx(35, abs=6)
+
+
+def test_recomienda_lo_que_llega_sin_cambiar_lo_de_la_ficha(catalogo, modelo):
+    ficha = pd.Series({"espesante": "complejo de litio", "aceite_base": "mineral", "punto_de_gota_c": 255.0})
+    tabla, rec = RG.ordenar(RG.modificaciones(modelo, base(catalogo), ficha=ficha))
+    assert tabla.iloc[0]["cambio"] == "Sin cambios"  # la base queda siempre primero
+    assert rec["cambio"] == "Espesante complejo de litio → complejo sulfonato de calcio"
+    assert rec["se_aleja_de_la_ficha"]  # es el único que llega, aunque cambie el espesante de la ficha
+
+    # si un cambio de aceite base también llega, se prefiere porque no toca el espesante de la ficha
+    ficha_pao = pd.Series({**ficha.to_dict(), "aceite_base": "pao", "punto_de_gota_c": 233.0})
+    tabla, rec = RG.ordenar(RG.modificaciones(modelo, base(catalogo), ficha=ficha_pao))
+    assert rec["cambio"] == "Aceite base mineral → pao" and not rec["se_aleja_de_la_ficha"]
+
+
+def test_sin_recomendacion_si_la_base_ya_llega_o_nada_llega(catalogo, modelo):
+    _, rec = RG.ordenar(RG.modificaciones(modelo, base(catalogo), objetivo=220))
+    assert rec is None  # la base (230 °C) ya llega
+    _, rec = RG.ordenar(RG.modificaciones(modelo, base(catalogo), objetivo=300))
+    assert rec is None  # ningún cambio solo alcanza

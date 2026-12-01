@@ -341,7 +341,7 @@ function opciones(s, items, k, d) {
       li = document.createElement("li");
       li.innerHTML = `<button type="button" class="op"><span class="m n"></span><span class="id"><span class="m c"></span>
         <span class="d"></span></span><span class="ins"></span><span class="m p"></span><span class="ch">${IC.flecha}</span></button>`;
-      li.querySelector("button").addEventListener("click", () => elegir(s, it.codigo, true));
+      li.querySelector("button").addEventListener("click", () => elegir(s, it.codigo));
       s.filasL.set(it.codigo, li);
     }
     const sel = it.codigo === s.sel;
@@ -515,15 +515,12 @@ function vigilarRecalculo(s, raiz) {
 
 // ---------------------------------------------------------------- pintar
 
-function elegir(s, codigo, desdeLista = false) {
+// Elegir otra opción nunca mueve la página: quien está leyendo la lista se queda donde está.
+function elegir(s, codigo) {
   if (s.sel === codigo) return;
   s.sel = codigo;
   s.eligio = true;
   pintar(s);
-  if (desdeLista) {
-    const h = s.raiz.querySelector(".heroe"), arriba = h.getBoundingClientRect().top;
-    if (arriba < 0 || arriba > window.innerHeight * 0.6) h.scrollIntoView({ behavior: quieto() ? "auto" : "smooth", block: "start" });
-  }
 }
 
 function pintar(s) {
