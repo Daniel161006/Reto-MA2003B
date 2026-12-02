@@ -70,6 +70,28 @@ def test_filtra_familia(fichas, interlub):
     assert "A-ENGR-220" not in set(recs["codigoproducto"])  # aceite, la ficha es grasa
 
 
+def test_deduce_la_familia_si_la_ficha_no_la_trae(interlub):
+    sin_familia = [
+        {"nombre_producto": "GRASA X", "propiedades": {"grado_nlgi": {"valor": "2"}}},
+        {"nombre_producto": "LUBE 220", "propiedades": {"viscosidad_40c": {"valor": "220", "unidad": "cSt"}}},
+        {"nombre_producto": "FLUIDO Y", "propiedades": {}},
+        {"nombre_producto": "Z", "propiedades": {}},
+        {"nombre_producto": "W", "familia": "grasa", "propiedades": {}},
+    ]
+    f = F.normalizar(sin_familia).set_index("nombre_producto")
+    assert f.at["GRASA X", "familia"] == "grasa" and "grado NLGI" in f.at["GRASA X", "familia_deducida"]
+    assert f.at["LUBE 220", "familia"] == "aceite" and f.at["LUBE 220", "viscosidad_a_40c_cst"] == 220
+    assert f.at["FLUIDO Y", "familia"] == "aceite"
+    assert pd.isna(f.at["Z", "familia"])
+    assert f.at["W", "familia"] == "grasa" and pd.isna(f.at["W", "familia_deducida"])
+
+    recs, avisos = R.recomendar(f.loc["GRASA X"], interlub, k=10)
+    assert "A-ENGR-220" not in set(recs["codigoproducto"])  # aceite: no se le recomienda a una grasa
+    assert any("se tomó como grasa" in a for a in avisos)
+    _, avisos = R.recomendar(f.loc["Z"], interlub, k=10)
+    assert any("todo el catálogo" in a for a in avisos)
+
+
 def test_filtra_temperatura(fichas, interlub):
     # la ficha pide hasta 150 °C; G-FRIA-2 llega a 100 (le faltan 50 > tolerancia de 10)
     recs, _ = R.recomendar(ficha(fichas, "FICTIGRASA EP 2"), interlub, k=10)
@@ -155,23 +177,23 @@ def _ficha():
     return pd.Series(_prod("FICHA", nombre_producto="FICHA"))
 
 
-def test_corto_por_arriba_pesa_mas_que_por_abajo():
-    cat = pd.DataFrame([
-        _prod("ARRIBA-5", temperatura_de_servicio_c_max=145),
-        _prod("ABAJO-5", temperatura_de_servicio_c_min=-15),
-    ])
+def test_la_temperatura_minima_no_filtra_ni_puntua():
+    cat = pd.DataFrame([_prod("IGUAL"), _prod("FRIO-40", temperatura_de_servicio_c_min=20)])  # 40 °C más arriba
     recs, _ = R.recomendar(_ficha(), cat, k=2)
-    p = recs.set_index("codigoproducto")["puntaje"]
-    assert p["ARRIBA-5"] < p["ABAJO-5"]
+    p = recs.set_index("codigoproducto")
+    assert set(p.index) == {"IGUAL", "FRIO-40"}
+    assert p.at["IGUAL", "tecnico"] == p.at["FRIO-40", "tecnico"]
+    assert "arranca" in p.at["FRIO-40", "advertencias"] and p.at["IGUAL", "advertencias"] == ""
+    assert R.aviso_frio(_ficha(), _prod("X", temperatura_de_servicio_c_min=-12)) is None  # dentro de TOL_FRIO
 
 
-def test_filtro_temperatura_asimetrico():
+def test_filtro_temperatura_maxima():
     cat = pd.DataFrame([
-        _prod("ARRIBA-10", temperatura_de_servicio_c_max=140),  # arriba solo se tolera 5 °C
-        _prod("ABAJO-10", temperatura_de_servicio_c_min=-10),  # abajo se toleran 10 °C
+        _prod("ARRIBA-5", temperatura_de_servicio_c_max=145),  # se toleran 5 °C
+        _prod("ARRIBA-10", temperatura_de_servicio_c_max=140),
     ])
     recs, _ = R.recomendar(_ficha(), cat, k=5)
-    assert set(recs["codigoproducto"]) == {"ABAJO-10"}
+    assert set(recs["codigoproducto"]) == {"ARRIBA-5"}
 
 
 def test_advierte_cambio_de_espesante():
@@ -198,10 +220,10 @@ def test_propone_nuevo_si_nadie_cumple_temperatura(interlub):
     p = R.propuesta_nuevo(f, interlub, recs)
     assert p["base"] == "G-LITIO-2"  # lo más parecido en lo demás
     assert any("Temperatura máxima: subir de 160 a 230" in c for c in p["cambios"])
-    assert any("Temperatura mínima" in c for c in p["cambios"])
+    assert not any("Temperatura mínima" in c for c in p["cambios"])
     assert any("Punto de gota: subir de 280 a 300" in c for c in p["cambios"])
     assert any("Ningún producto del catálogo llega a 230" in t for t in p["pistas"])
-    assert {"propiedad": "Temperatura de uso", "valor": "cubrir -30 a 230 °C"} in p["requisitos"]
+    assert {"propiedad": "Temperatura máxima de uso", "valor": "≥ 230 °C"} in p["requisitos"]
 
 
 def test_propone_nuevo_si_el_mejor_no_es_directo(interlub):
@@ -248,9 +270,10 @@ def _props(ficha_, prod):
 def test_propiedades_igual_cumple_todo():
     p = _props(_ficha(), _prod("IGUAL"))
     assert {"familia", "nlgi", "espesante", "aceite_base", "viscosidad_del_aceite_base_a_40c_cst",
-            "temperatura_de_servicio_c_min", "temperatura_de_servicio_c_max"} <= set(p)
+            "temperatura_de_servicio_c_max"} <= set(p)
+    assert "temperatura_de_servicio_c_min" not in p  # la mínima no se compara
     assert all(x["estado"] == "ok" for x in p.values())
-    assert p["temperatura_de_servicio_c_min"]["ficha"] == "−20 °C"
+    assert p["temperatura_de_servicio_c_max"]["ficha"] == "150 °C"
 
 
 def test_propiedades_estados_y_banda():
@@ -280,9 +303,17 @@ def test_propiedades_coinciden_con_las_marcas_del_recomendador(interlub, fichas)
     for i, fila in recs.iterrows():
         nuestras = {p["propiedad"]: p for p in R.propiedades(f, cat.loc[i])}
         for d in fila["detalle"]:
-            if d["propiedad"] == "temperatura de uso":  # aquí se separa en mínima y máxima
-                continue
-            p = nuestras[nombre[d["propiedad"]]]
+            p = nuestras["Temp. máxima" if d["propiedad"] == "temperatura máxima" else nombre[d["propiedad"]]]
             assert marca[p["estado"]] == d["marca"], (fila["codigoproducto"], d, p)
             revisadas += 1
     assert revisadas > 5
+
+
+def test_puntaje_mezcla_tecnico_y_coseno(interlub):
+    ficha = interlub.iloc[0].copy()
+    recs, _ = R.recomendar(ficha, interlub, k=len(interlub))
+    esperado = (1 - R.ALFA_COSENO) * recs["tecnico"] + R.ALFA_COSENO * recs["coseno"].clip(lower=0)
+    assert (recs["puntaje"] - esperado).abs().max() < 2e-3  # columnas redondeadas a 3 decimales
+    assert recs["coseno"].between(-1, 1).all()
+    solo_tecnico, _ = R.recomendar(ficha, interlub, k=len(interlub), alfa=0)
+    assert (solo_tecnico["puntaje"] == solo_tecnico["tecnico"]).all()

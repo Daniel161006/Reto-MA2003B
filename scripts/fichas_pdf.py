@@ -297,12 +297,40 @@ def nlgi_por_penetracion(pen):
     return NLGI_CENTROS.sub(pen).abs().idxmin() if pd.notna(pen) else np.nan
 
 
+# propiedades que solo tiene una grasa: si la IA no dijo la familia, cualquiera de estas la delata
+SOLO_GRASA = {"grado_nlgi": "grado NLGI", "espesante": "espesante", "penetracion_trabajada_60": "penetración",
+              "penetracion_trabajada_10000": "penetración", "punto_de_gota": "punto de gota",
+              "viscosidad_aceite_base_40c": "viscosidad del aceite base", "separacion_de_aceite": "separación de aceite"}
+
+
+def deducir_familia(registro):
+    """('grasa' | 'aceite' | None, motivo) para un registro al que la IA no le puso familia. Primero las
+    propiedades que solo tiene una grasa, luego el nombre; un aceite se reconoce por el nombre o porque trae
+    viscosidad sin nada de grasa."""
+    props = registro.get("propiedades") or {}
+    con_dato = [k for k, v in props.items() if (pv := _prop(v)) is not None and pv.get("valor") not in (None, "")]
+    grasa = sorted({SOLO_GRASA[k] for k in con_dato if k in SOLO_GRASA})
+    if grasa:
+        return "grasa", "trae " + ", ".join(grasa)
+    nombre = norm_texto(registro.get("nombre_producto")) or ""
+    if re.search(r"\b(grasa|grease|fett)\b", nombre):
+        return "grasa", "el nombre dice grasa"
+    if re.search(r"\b(aceite|oil|fluido|fluid)\b", nombre):
+        return "aceite", "el nombre dice aceite"
+    if any(k in con_dato for k in ("viscosidad_40c", "viscosidad_100c", "grado_iso_vg")):
+        return "aceite", "trae viscosidad pero nada propio de una grasa (NLGI, espesante, punto de gota)"
+    return None, None
+
+
 def normalizar(registros):
     """List of extraction records -> DataFrame aligned with DATOS_TEC_clean (plus metadata and texts)."""
     filas = []
     for r in registros:
         props = r.get("propiedades") or {}
         fam = norm_texto(r.get("familia"))
+        deducida = None
+        if fam not in ("grasa", "aceite"):
+            fam, deducida = deducir_familia(r)
         f = {
             "nombre_producto": r["nombre_producto"],
             "marca": r.get("marca"),
@@ -311,6 +339,7 @@ def normalizar(registros):
             "fecha_documento": r.get("fecha_documento"),
             "reemplaza_a": r.get("reemplaza_a"),
             "familia": fam,
+            "familia_deducida": deducida,  # por qué se dedujo (None si la ficha la traía)
         }
         for clave, prop in props.items():
             prop = _prop(prop)

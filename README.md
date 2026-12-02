@@ -68,10 +68,12 @@ El logo oficial está en `app/static/logo.png` (para fondo claro) y `app/static/
 
 Todo está en `scripts/recomendador.py`, con constantes arriba del archivo fáciles de cambiar.
 
-- **Se descartan** los que no sirven: otro tipo de producto, que no aguanten la temperatura (tolerancia de 5 °C por arriba y 10 °C por abajo) o, si la ficha es grado alimenticio, los que no tengan NSF.
-- **Quedarse corto por arriba en temperatura castiga más que por abajo**: la vida del producto se reduce a la mitad por cada ~10 °C de más. Por eso cada 10 °C faltantes arriba bajan la similitud a la mitad, y por abajo baja linealmente.
+- **Se descartan** los que no sirven: otro tipo de producto (si la ficha no dice si es grasa o aceite, se deduce de sus datos), los que no lleguen a la temperatura máxima (tolerancia de 5 °C) o, si la ficha es grado alimenticio, los que no tengan NSF.
+- **Solo cuenta la temperatura máxima**: la vida del producto se reduce a la mitad por cada ~10 °C de más, así que cada 10 °C faltantes bajan la similitud a la mitad. La **mínima no descarta ni resta**: es el extremo bajo del rango de servicio y no mide desempeño. Solo se avisa si la de Interlub queda más de 10 °C arriba (arranque en frío).
 - **Propiedades de desempeño** (punto de gota, presión extrema, etc.): si Interlub es igual o mejor cuenta completo; solo castiga si es peor.
-- **NLGI, viscosidad y temperatura** además multiplican el puntaje, para que un ✗ en ellas no se compense con lo demás.
+- **NLGI, viscosidad y temperatura máxima** además multiplican el puntaje, para que un ✗ en ellas no se compense con lo demás.
+- **Similitud coseno** (`scripts/similitud.py`): el puntaje final es 80 % parecido técnico + 20 % similitud coseno de todas las propiedades estandarizadas. El peso se eligió en `notebooks/05_coseno.ipynb`.
+- **Regresión del punto de gota** (`scripts/regresion.py`, `notebooks/04_regresion.ipynb`): en la tarjeta "Producto nuevo", un Tobit (regresión lineal que sabe que 304 °C significa "304 o más") estima cuánto cambia el punto de gota con cada cambio de espesante o aceite base, con intervalo de confianza (bootstrap), intervalo de predicción y probabilidad de alcanzar la ficha.
 - **Producto nuevo**: si ningún producto llega a sustituto directo (75 %), o ninguno pasa los filtros, propone la especificación de un producto a desarrollar: qué debe cumplir, de qué producto Interlub partir, qué cambiarle y qué muestra el catálogo. Solo usa la ficha y el catálogo, no inventa fórmulas. Se puede descargar en TXT.
 - **Advertencias** (no cambian el puntaje): si cambia el espesante o el aceite base, avisa que hay que limpiar o probar la compatibilidad. No se usa una tabla fija de compatibilidad porque las tablas publicadas se contradicen entre sí.
 

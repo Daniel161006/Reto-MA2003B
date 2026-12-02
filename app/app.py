@@ -343,10 +343,10 @@ table.req td {{ padding: 8px 0; border-bottom: 1px solid {LINEA}; font-family: '
 .nuevo-modelo {{ padding: 18px 28px 22px; border-top: 1px solid {LINEA}; }}
 .modelo-res {{ font-size: 14px; color: {TINTA}; margin: 0 0 12px; max-width: 78ch; line-height: 1.5; }}
 .tabla-mod {{ overflow-x: auto; }}
-table.req.mod {{ min-width: 560px; }}
+table.req.mod {{ min-width: 760px; }}
 table.req.mod thead th {{ font-family: 'Geist Mono', monospace; font-size: 11px; letter-spacing: .06em;
-  text-transform: uppercase; color: {ACERO}; padding: 0 0 6px; width: auto; }}
-table.req.mod tbody th {{ width: 46%; color: {TINTA}; padding-right: 12px; }}
+  text-transform: uppercase; color: {ACERO}; padding: 0 12px 6px 0; width: auto; vertical-align: bottom; }}
+table.req.mod tbody th {{ width: 40%; min-width: 220px; color: {TINTA}; padding-right: 12px; }}
 table.req.mod td {{ white-space: nowrap; padding-right: 12px; }}
 table.req.mod .ic {{ color: {GRIS}; }}
 table.req.mod td.ok {{ color: {VERDE}; }} table.req.mod td.mid {{ color: #9A6A12; }} table.req.mod td.no {{ color: {ROJO}; }}
@@ -502,9 +502,12 @@ def antes_de_proponer(props, fila):
     return out
 
 
-def texto_resumen(nombre_ficha, codigo, pct, props, antes):
+def texto_resumen(nombre_ficha, codigo, pct, props, antes, fila=None):
     lineas = [f"Recomendador Interlub · sustituto para {nombre_ficha}",
               f"{codigo}: {pct:.1f} % de parecido ({veredicto(pct / 100).lower()}).", ""]
+    if fila is not None and "coseno" in fila:
+        lineas[-1:-1] = [(f"Puntaje = {1 - R.ALFA_COSENO:.2f} × parecido técnico ({fila['tecnico'] * 100:.1f} %) "
+                          f"+ {R.ALFA_COSENO:.2f} × similitud coseno ({fila['coseno']:.2f}).")]
     lineas += [f"- {p['propiedad']}: ficha {p['ficha']}, Interlub {p['interlub']} ({p['diferencia']})"
                for p in props if p["id"] != "familia"]
     if antes:
@@ -532,11 +535,15 @@ def datos_tablero(ficha, recs, cat, notas, segundos, n_filtrados):
         p = float(fila["puntaje"])
         props = R.propiedades(f, info.loc[i])
         antes = antes_de_proponer(props, fila)
+        if frio := R.aviso_frio(f, info.loc[i]):
+            antes.append({"tipo": "sin", "titulo": "Temperatura mínima", "texto": frio})
         items.append({
             "codigo": str(fila["codigoproducto"]), "pct": round(p * 100, 1), "nivel": nivel(p),
             "veredicto": veredicto(p), "insignia": insignia(p), "descripcion": descripcion(info.loc[i]),
+            "tecnico": round(float(fila["tecnico"]) * 100, 1) if "tecnico" in fila else None,
+            "coseno": round(float(fila["coseno"]), 2) if "coseno" in fila else None, "alfa": R.ALFA_COSENO,
             "props": props, "resumen": resumen(nombre, props), "antes": antes,
-            "texto": texto_resumen(nombre, str(fila["codigoproducto"]), p * 100, props, antes),
+            "texto": texto_resumen(nombre, str(fila["codigoproducto"]), p * 100, props, antes, fila),
         })
     cab, lineas = filas_csv(recs, nombre)
     return {
@@ -685,8 +692,7 @@ def campo_con_tipo(etiqueta, clave, paso=1.0):
 
 def confianza(ficha, es_grasa):
     """Qué tan confiable será la comparación según los datos clave que trae la ficha."""
-    claves = [("temperatura", pd.notna(ficha.get("temperatura_de_servicio_c_max"))
-               or pd.notna(ficha.get("temperatura_de_servicio_c_min"))),
+    claves = [("temperatura máxima", pd.notna(ficha.get("temperatura_de_servicio_c_max"))),
               ("viscosidad", pd.notna(ficha.get("viscosidad_del_aceite_base_a_40c_cst"))
                or pd.notna(ficha.get("viscosidad_a_40c_cst")))]
     if es_grasa:
@@ -730,7 +736,9 @@ def formulario(cat):
                   help="En grasas, la del aceite base. Tolerancia: ±18 % (menos de medio grado ISO VG).")
     a, b = st.columns(2)
     with a:
-        tmin = numero("Temp. mínima", "tmin", 5.0)
+        tmin = numero("Temp. mínima", "tmin", 5.0,
+                      help="Solo para avisar si el producto Interlub no arranca a esa temperatura. No cambia la "
+                           "recomendación: es el extremo bajo del rango de servicio, no mide desempeño.")
     with b:
         tmax = numero("Temp. máxima", "tmax", 5.0)
     nsf = st.toggle("Requiere NSF H1", key="nsf", help="Solo se recomiendan productos Interlub con registro NSF.")
@@ -886,12 +894,16 @@ def consola(cat):
 # ------------------------------------------------------------------ resultados
 
 MIN_GRASAS_MODELO = 40  # con menos grasas completas la regresión del punto de gota no es confiable
+REMUESTREOS = 200  # bootstrap de los errores de la regresión (~2 s, una vez por catálogo)
 
 
 @st.cache_data(show_spinner=False)
 def modelo_gota(cat):
-    """Regresión lineal del punto de gota (scripts/regresion.py). None si el catálogo trae muy pocas grasas."""
-    return RG.ajustar(cat) if len(RG.datos(cat)) >= MIN_GRASAS_MODELO else None
+    """Regresión Tobit del punto de gota con errores por bootstrap (scripts/regresion.py). None si el catálogo trae
+    muy pocas grasas."""
+    if len(RG.datos(cat)) < MIN_GRASAS_MODELO:
+        return None
+    return RG.ajustar_tobit(cat, bootstrap=REMUESTREOS)
 
 
 def prediccion_gota(ficha, cat, prop):
@@ -910,8 +922,31 @@ def prediccion_gota(ficha, cat, prop):
     return tabla, modelo, recomendado
 
 
+def _n(x, signo=False):
+    """Entero redondeado sin "−0" (round devuelve int, que no tiene cero negativo)."""
+    return f"{round(float(x)):+d}" if signo else f"{round(float(x))}"
+
+
 def _c(x, signo=False):
-    return f"{x:+.0f} °C" if signo else f"{x:.0f} °C"
+    return f"{_n(x, signo)} °C"
+
+
+def _pct(p):
+    return f"{p * 100:.0f} %"
+
+
+def _rango_pred(f, y="a"):
+    """'207 a 304 °C o más': dónde caería una grasa nueva concreta (intervalo de predicción al 95 %)."""
+    alto = f"{RG.TOPE:g} °C o más" if f["pi_alto_c"] >= RG.TOPE else _c(f["pi_alto_c"])
+    return f"{_n(f['pi_bajo_c'])} {y} {alto}"
+
+
+def _esperado(f):
+    return f"{RG.TOPE:g} °C o más" if f["en_tope"] else _c(f["esperado_c"])
+
+
+def _hay_rango(f):
+    return f["pi_alto_c"] - f["pi_bajo_c"] > 0.5
 
 
 def resumen_gota(pred, base):
@@ -927,28 +962,45 @@ def resumen_gota(pred, base):
                 "puede confirmar ningún cambio. Hay que medirlo en el laboratorio.")
     if inicio["cumple"]:
         ajuste = "" if inicio["cambio"] == "Sin cambios" else f" aun después de {inicio['cambio'][0].lower()}{inicio['cambio'][1:]}"
+        seguro = "" if inicio["cumple_seguro"] else (
+            f" Ojo: es probable ({_pct(inicio['prob_cumple'])}) pero no seguro; confírmalo en laboratorio.")
         return (f"{base} ya llega al punto de gota que pide la ficha ({hoy} contra {_c(obj)}){ajuste}: por esta "
-                "propiedad no hace falta cambiar el espesante ni el aceite base.")
+                f"propiedad no hace falta cambiar el espesante ni el aceite base.{seguro}")
     if rec is None:
         return (f"Para llegar a {_c(obj)} (hoy {hoy}) ningún cambio de espesante o aceite base alcanza según el "
                 "modelo: habría que combinar cambios o reformular.")
-    margen = ("con margen: incluso el extremo bajo del intervalo llega" if rec["cumple_seguro"] else
-              "sin margen: el extremo bajo del intervalo queda por debajo, confírmalo en laboratorio")
+    margen = ("" if rec["cumple_seguro"] else
+              " Es probable pero no seguro: confírmalo en laboratorio.")
     ojo = (" Ojo: con este cambio el espesante o el aceite base ya no es el de la ficha, así que el cliente tendría "
            "que limpiar el equipo o probar la compatibilidad." if rec["se_aleja_de_la_ficha"] else "")
-    return (f"Para llegar a {_c(obj)} (hoy {hoy}): {rec['cambio'][0].lower()}{rec['cambio'][1:]}. El modelo estima "
+    return (f"Para llegar a {_c(obj)} (hoy {hoy}): {rec['cambio'][0].lower()}{rec['cambio'][1:]}. En promedio sube "
             f"{_c(rec['efecto_c'], True)} (IC 95 %: {_c(rec['ic_bajo_c'], True)} a {_c(rec['ic_alto_c'], True)}), "
-            f"unos {_c(rec['esperado_c'])}, {margen}.{ojo}")
+            f"así que una grasa nueva quedaría en unos {_esperado(rec)} (entre {_rango_pred(rec, 'y')}), con "
+            f"{_pct(rec['prob_cumple'])} de probabilidad de llegar.{margen}{ojo}")
 
 
 def estado_gota(fila, tabla):
-    if tabla.attrs["objetivo"] is None or tabla.attrs["objetivo_sobre_tope"]:
+    p = fila["prob_cumple"]
+    if p is None or pd.isna(p):
         return "", ""
     if fila["cumple_seguro"]:
-        return "ok", "Cumple"
+        return "ok", f"{_pct(p)} · cumple"
     if fila["cumple"]:
-        return "mid", "Sin margen"
-    return "no", "No llega"
+        return "mid", f"{_pct(p)} · probable"
+    return "no", f"{_pct(p)} · no llega"
+
+
+def explicacion_modelo(modelo):
+    return (f"Regresión lineal Tobit con las {modelo.nobs} grasas del catálogo ({modelo.censurados} están en el tope "
+            "de 304 °C; el Tobit las trata como «304 o más» en vez de 304 exactos). Explica el punto de gota con "
+            "espesante, aceite base, grado NLGI y viscosidad del aceite base. Efecto: cuánto cambia en promedio, con "
+            f"su intervalo de confianza al 95 % (errores por {modelo.errores}). Esperado: el punto de gota medido de "
+            "la base más el efecto; entre paréntesis, dónde caería una grasa nueva concreta (intervalo de predicción "
+            f"al 95 %: suma lo que varían entre sí grasas con la misma receta, σ = {modelo.sigma:.0f} °C). De ahí sale "
+            "la probabilidad de llegar. Primero se ajusta la base a lo que exige la ficha (NLGI y viscosidad). Se "
+            f"recomienda lo que llega con {RG.PROB_SEGURA:.0%} de probabilidad o más, sin cambiar el espesante ni el "
+            "aceite base de la ficha si se puede, y con la estimación más precisa. Es una asociación observada en el "
+            "catálogo, no una fórmula: confírmalo en laboratorio. Detalle en notebooks/04_regresion.ipynb.")
 
 
 def bloque_gota(pred, base):
@@ -958,23 +1010,18 @@ def bloque_gota(pred, base):
     for _, f in tabla.iterrows():
         clase, estado = estado_gota(f, tabla)
         esperado = f"≥ {RG.TOPE:g} °C" if f["en_tope"] else _c(f["esperado_c"])
+        if _hay_rango(f):
+            esperado += f' <span class="ic">({e(_rango_pred(f))})</span>'
         efecto = "—" if f["cambio"] == "Sin cambios" else (
-            f'{_c(f["efecto_c"], True)} <span class="ic">({f["ic_bajo_c"]:+.0f} a {f["ic_alto_c"]:+.0f})</span>')
+            f'{_c(f["efecto_c"], True)} <span class="ic">({_n(f["ic_bajo_c"], True)} a {_n(f["ic_alto_c"], True)})</span>')
         filas += (f'<tr><th scope="row">{e(f["cambio"])}</th><td>{efecto}</td><td>{esperado}</td>'
                   f'<td class="{clase}">{estado}</td></tr>')
-    como = (f"Regresión lineal con las {int(modelo.nobs)} grasas del catálogo: el punto de gota según espesante, "
-            f"aceite base, grado NLGI y viscosidad del aceite base (R² ajustado {modelo.rsquared_adj:.2f}). El efecto "
-            "de cada cambio se suma al punto de gota medido de la base; entre paréntesis, el intervalo de confianza "
-            "al 95 %. Primero se ajusta la base a lo que exige la ficha (NLGI y viscosidad). Se recomienda el cambio "
-            "que llega con margen, sin cambiar el espesante ni el aceite base de la ficha si se puede, y con el "
-            "intervalo más angosto (el que más grasas del catálogo respaldan). Es una asociación "
-            "observada en el catálogo, no una fórmula: confírmalo en laboratorio. Detalle en "
-            "notebooks/04_regresion.ipynb.")
     return (f'<div class="nuevo-modelo"><h4 class="u">Qué cambio predice el modelo · punto de gota</h4>'
             f'<p class="modelo-res">{e(resumen_gota(pred, base))}</p>'
             f'<div class="tabla-mod"><table class="req mod"><thead><tr><th scope="col">Modificación</th>'
-            f'<th scope="col">Efecto (IC 95 %)</th><th scope="col">Esperado</th><th scope="col"></th></tr></thead>'
-            f'<tbody>{filas}</tbody></table></div>{ayuda("¿Cómo se calcula?", e(como))}</div>')
+            f'<th scope="col">Efecto (IC 95 %)</th><th scope="col">Grasa nueva (pred. 95 %)</th>'
+            f'<th scope="col">Prob. de llegar</th></tr></thead>'
+            f'<tbody>{filas}</tbody></table></div>{ayuda("¿Cómo se calcula?", e(explicacion_modelo(modelo)))}</div>')
 
 
 def tarjeta_nuevo(ficha, prop, hay_recs, pred=None):
@@ -1021,12 +1068,15 @@ def texto_especificacion(ficha, prop, pred=None):
         lineas += ["", "Qué cambio predice el modelo (punto de gota):", resumen_gota(pred, prop["base"])]
         for _, f in tabla.iterrows():
             esperado = f"≥ {RG.TOPE:g} °C" if f["en_tope"] else _c(f["esperado_c"])
+            if _hay_rango(f):
+                esperado += f" (predicción 95 %: {_rango_pred(f)})"
             estado = estado_gota(f, tabla)[1]
             efecto = ("" if f["cambio"] == "Sin cambios" else
-                      f"{_c(f['efecto_c'], True)} (IC 95 %: {f['ic_bajo_c']:+.0f} a {f['ic_alto_c']:+.0f}), ")
-            lineas.append(f"- {f['cambio']}: {efecto}esperado {esperado}" + (f". {estado}" if estado else ""))
-        lineas.append(f"  Regresión lineal con {int(modelo.nobs)} grasas del catálogo (R² ajustado "
-                      f"{modelo.rsquared_adj:.2f}). Asociación en el catálogo: confirmar en laboratorio.")
+                      f"{_c(f['efecto_c'], True)} en promedio (IC 95 %: {_n(f['ic_bajo_c'], True)} a "
+                      f"{_n(f['ic_alto_c'], True)}), ")
+            lineas.append(f"- {f['cambio']}: {efecto}grasa nueva {esperado}"
+                          + (f". Probabilidad de llegar: {estado}" if estado else ""))
+        lineas.append("  " + explicacion_modelo(modelo))
     lineas += ["", "Generado por el Recomendador Interlub (reto MA2003B). Validar con el equipo técnico."]
     return "\n".join(lineas)
 
@@ -1052,7 +1102,7 @@ def mostrar(ficha, cat):
         ruta(ficha["nombre_producto"], "Sin candidatos")
         for a in notas:
             nota(e(a))
-        nota("Ningún producto Interlub cumple con el tipo de producto, la temperatura de uso y, si aplica, el "
+        nota("Ningún producto Interlub cumple con el tipo de producto, la temperatura máxima y, si aplica, el "
              "grado alimenticio. Abajo está la especificación de un producto nuevo que sí cumpliría.", "ambar",
              "Sin candidatos")
         mostrar_nuevo(ficha, cat, recs, "01")
@@ -1101,12 +1151,14 @@ def main():
     st.markdown('<div style="height:28px"></div>', unsafe_allow_html=True)
     with st.expander("¿Cómo decide el recomendador?", icon=":material/info:"):
         st.markdown(
-            "1. **Descarta** lo que no sirve: otro tipo de producto, los que no aguantan la temperatura de uso "
-            "(se toleran 5 °C por arriba y 10 °C por abajo) y, si la ficha es grado alimenticio, los que no tienen NSF.\n"
+            "1. **Descarta** lo que no sirve: otro tipo de producto (si la ficha no lo dice, se deduce de sus datos), "
+            "los que no llegan a la temperatura máxima (se toleran 5 °C) y, si la ficha es grado alimenticio, los que "
+            "no tienen NSF. La temperatura mínima no descarta ni resta: es el extremo bajo del rango de servicio y no "
+            "mide desempeño; solo se avisa si el producto Interlub no baja tanto.\n"
             "2. **Compara** cada propiedad con una tolerancia técnica. En pruebas de desempeño (punto de gota, "
             "soldadura, desgaste) si Interlub es igual o mejor cuenta completo.\n"
-            "3. **Pesan más** el grado NLGI, la viscosidad y la temperatura: si fallan, el parecido baja aunque lo "
-            "demás coincida. Quedarse corto en la temperatura máxima castiga más que en la mínima.\n"
+            "3. **Pesan más** el grado NLGI, la viscosidad y la temperatura máxima: si fallan, el parecido baja "
+            "aunque lo demás coincida. Además se mezcla una similitud coseno de todas las propiedades (20 %).\n"
             "4. **Avisa** si cambia el espesante o el aceite base, porque mezclar productos distintos puede requerir "
             "limpieza o una prueba de compatibilidad.\n"
             "5. **Propone un producto nuevo** si ninguno llega a sustituto directo (75 %): qué debe cumplir, de qué "

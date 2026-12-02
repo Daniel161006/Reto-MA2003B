@@ -76,6 +76,8 @@ button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
 .vtn { position: absolute; top: 17px; transform: translateX(-50%); font-size: 10px; color: var(--steel); }
 .pie-v { font-size: 12px; color: var(--steel); margin-top: 2px !important; }
 .pie-v .m { color: var(--ink); }
+.mezcla { font-size: 12px; color: var(--ink); margin-top: 6px !important; }
+.mezcla span { color: var(--steel); font-family: var(--sans); }
 
 .mejor { padding: 26px 28px 24px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .mejor-cab { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }

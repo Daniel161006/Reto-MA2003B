@@ -2,17 +2,24 @@
 Interlub que mejor encajan y explica por qué.
 
 Capas:
-1. Filtros (descartan): misma familia; el rango de temperatura de servicio de Interlub cubre el de la ficha
-   (tolerancia de 5 °C por arriba y 10 °C por abajo); si la ficha es grado alimenticio (NSF/H1), solo productos
-   con registro NSF.
+1. Filtros (descartan): misma familia (si la ficha no la dice, fichas_pdf la deduce); la temperatura máxima de
+   servicio de Interlub llega a la de la ficha (tolerancia de 5 °C); si la ficha es grado alimenticio (NSF/H1),
+   solo productos con registro NSF. La temperatura MÍNIMA no filtra ni puntúa: en el catálogo es solo el extremo
+   bajo del rango de servicio y no dice nada del desempeño del producto. Si la de Interlub queda más de TOL_FRIO
+   arriba de la de la ficha, solo se avisa (arranque en frío), sin cambiar el orden.
 2. Parecido técnico (ordena): cada propiedad que tienen ambos productos aporta una similitud entre 0 y 1 con
    tolerancias técnicas (ver COMPARACIONES); la temperatura también suma. Espesante y aceite base suman si
    coinciden. Los datos faltantes no castigan, pero un producto comparado en pocas propiedades pesa menos
    (cobertura).
-3. Propiedades críticas (NLGI, viscosidad, temperatura): además de promediarse, multiplican el puntaje por
+3. Propiedades críticas (NLGI, viscosidad, temperatura máxima): además de promediarse, multiplican el puntaje por
    (0.5 + 0.5 × similitud), para que un ✗ en una de ellas no se compense con ✓ en todo lo demás.
-   puntaje = parecido × √cobertura × factor_critico
-4. Texto (opcional): similitud de embeddings, informativa. Con peso_texto=0 (default) no cambia el orden,
+   técnico = parecido × √cobertura × factor_critico
+4. Similitud coseno (similitud.py): las propiedades de la ficha y de cada producto como vectores estandarizados;
+   coseno = qué tanto apuntan hacia el mismo lado. Ayuda cuando la ficha trae pocos datos, pero sola no mide
+   cercanía (un producto "igual pero más extremo" también da casi 1), así que se mezcla con el técnico:
+   puntaje = (1 − ALFA_COSENO) × técnico + ALFA_COSENO × max(coseno, 0)
+   El peso se eligió comparando varios valores (similitud.evaluar, notebooks/05_coseno.ipynb).
+4b. Texto (opcional): similitud de embeddings, informativa. Con peso_texto=0 (default) no cambia el orden,
    porque las fichas en texto se parecen demasiado entre sí para distinguir productos.
 
 5. Advertencias (no cambian el puntaje): si cambia el espesante o el aceite base, avisa que hay que limpiar o
@@ -35,19 +42,20 @@ import re
 import fichas_pdf as F
 import numpy as np
 import pandas as pd
+import similitud as S
 
-# Temperatura: quedarse corto por ARRIBA es más grave que por abajo. La vida de una grasa/aceite se reduce a la
-# mitad por cada ~10 °C de más (oxidación), mientras que por abajo el problema es de arranque y bombeo.
+# Temperatura: solo cuenta la máxima. La vida de una grasa/aceite se reduce a la mitad por cada ~10 °C de más
+# (oxidación). La mínima es el extremo bajo del rango de servicio: no mide desempeño, así que no filtra ni puntúa.
 TOL_TEMP_ARRIBA = 5  # °C: el filtro acepta productos a los que les falte hasta esto en el límite superior
-TOL_TEMP_ABAJO = 10  # °C: idem en el límite inferior
 MITAD_VIDA_C = 10  # °C faltantes arriba con los que la similitud baja a la mitad (0.5 ** (falta / 10))
-FALTA_ABAJO_CERO = 20  # °C faltantes abajo con los que la similitud llega a 0 (baja linealmente)
+TOL_FRIO = 10  # °C: si la mínima de Interlub queda más arriba que esto de la de la ficha, se avisa (sin puntuar)
 PESO_TEMPERATURA = 1.5
 # properties a substitute cannot get wrong: each multiplies the score by (PISO_CRITICO + (1 - PISO_CRITICO) × sim),
 # i.e. ✓ ≈ ×1, ~ ≈ ×0.75, ✗ = ×0.5. Temperature is critical too (see recomendar).
 CRITICAS = {"nlgi", "viscosidad_del_aceite_base_a_40c_cst", "viscosidad_a_40c_cst"}
 PISO_CRITICO = 0.5
 PASO_ISO_VG = 1.5  # razón entre grados ISO VG consecutivos (32, 46, 68, 100, 150, 220, 320, 460, 680...)
+ALFA_COSENO = 0.2  # peso del coseno en el puntaje (0 = solo técnico, 1 = solo coseno); ver similitud.evaluar
 
 # propiedad: (peso, tipo de comparación, tolerancia)
 #   "nlgi":       0.5 grados de diferencia ~, 1 grado ✗
@@ -130,22 +138,20 @@ def _filtrar(f, cand):
     avisos = []
     if pd.notna(f.get("familia")):
         cand = cand[cand["familia"] == f["familia"]]
+        if pd.notna(f.get("familia_deducida")):
+            avisos.append(f"La ficha no decía si es grasa o aceite: se tomó como {f['familia']} porque "
+                          f"{f['familia_deducida']}.")
+    else:
+        avisos.append("No se sabe si la ficha es de grasa o de aceite: se comparó contra todo el catálogo.")
 
-    tmin, tmax = (
-        f.get("temperatura_de_servicio_c_min"),
-        f.get("temperatura_de_servicio_c_max"),
-    )
-    if pd.isna(tmin) and pd.isna(tmax):
+    tmax = f.get("temperatura_de_servicio_c_max")
+    if pd.isna(tmax):
         avisos.append(
-            "La ficha no tiene temperatura de servicio: no se filtró por temperatura."
+            "La ficha no tiene temperatura máxima de servicio: no se filtró por temperatura."
         )
     else:
         sin_dato = cand["temperatura_de_servicio_c_max"].isna()
-        cubre = pd.Series(True, index=cand.index)
-        if pd.notna(tmax):
-            cubre &= cand["temperatura_de_servicio_c_max"] >= tmax - TOL_TEMP_ARRIBA
-        if pd.notna(tmin):
-            cubre &= cand["temperatura_de_servicio_c_min"] <= tmin + TOL_TEMP_ABAJO
+        cubre = cand["temperatura_de_servicio_c_max"] >= tmax - TOL_TEMP_ARRIBA
         if sin_dato.any():
             avisos.append(
                 f"{sin_dato.sum()} productos Interlub sin temperatura de servicio se conservaron."
@@ -174,63 +180,57 @@ def _advertencias(f, prod):
             avisos.append(f"Cambia el {nombre} ({a} → {b}).")
     if avisos:
         avisos.append("Si el equipo ya tiene otra grasa/aceite, hay que limpiar o purgar, o probar la compatibilidad.")
+    frio = aviso_frio(f, prod)
+    if frio:
+        avisos.append(frio)
     return avisos
 
 
-def _rango(lo, hi):
-    """'-20 a 150 °C', 'hasta 150 °C' o 'desde -20 °C' según qué extremos haya."""
-    if pd.notna(lo) and pd.notna(hi):
-        return f"{_fmt(lo)} a {_fmt(hi)} °C"
-    if pd.notna(hi):
-        return f"hasta {_fmt(hi)} °C"
-    return f"desde {_fmt(lo)} °C" if pd.notna(lo) else "sin dato"
+def aviso_frio(f, prod):
+    """Texto de aviso si la temperatura mínima de Interlub queda más de TOL_FRIO arriba de la de la ficha (None si
+    no). No cambia el puntaje: la mínima no mide desempeño, pero si el equipo arranca en frío conviene saberlo."""
+    a, b = f.get("temperatura_de_servicio_c_min"), prod.get("temperatura_de_servicio_c_min")
+    if pd.isna(a) or pd.isna(b) or b - a <= TOL_FRIO:
+        return None
+    return (f"La ficha declara servicio desde {_fmt(a)} °C y el producto Interlub desde {_fmt(b)} °C. No cambia la "
+            "recomendación; solo importa si el equipo arranca o trabaja por debajo de esa temperatura.")
 
 
 def _temperatura(f, cand):
-    """Similarity of the service range (1 = fully covers the ficha) and the reason text per product."""
-    flo = f.get("temperatura_de_servicio_c_min")
+    """Similarity of the maximum service temperature (1 = reaches the ficha's) and the reason text per product.
+    The minimum is not scored (see TOL_FRIO)."""
     fhi = f.get("temperatura_de_servicio_c_max")
-    lo, hi = (
-        cand["temperatura_de_servicio_c_min"],
-        cand["temperatura_de_servicio_c_max"],
-    )
-    falta_arriba = (fhi - hi).clip(lower=0) if pd.notna(fhi) else hi * 0
-    falta_abajo = (lo - flo).clip(lower=0) if pd.notna(flo) else lo * 0
-    sim_arriba = 0.5 ** (falta_arriba / MITAD_VIDA_C)  # 5 °C -> 0.71, 10 °C -> 0.5, 20 °C -> 0.25
-    sim_abajo = (1 - falta_abajo / FALTA_ABAJO_CERO).clip(0, 1)
-    sim = sim_arriba * sim_abajo
+    hi = cand["temperatura_de_servicio_c_max"]
+    falta = (fhi - hi).clip(lower=0) if pd.notna(fhi) else hi * 0
+    sim = 0.5 ** (falta / MITAD_VIDA_C)  # 5 °C -> 0.71, 10 °C -> 0.5, 20 °C -> 0.25
 
     razones, detalle = {}, {}
-    rango_ficha = _rango(flo, fhi)
     for i in cand.index:
         if pd.isna(hi[i]):
-            razones[i] = "temperatura: sin dato en Interlub"
+            razones[i] = "temperatura máx.: sin dato en Interlub"
             detalle[i] = None
             continue
-        rango_i = _rango(lo[i], hi[i])
-        if pd.isna(flo) and pd.isna(fhi):
-            razones[i] = f"temperatura Interlub {rango_i}"
+        if pd.isna(fhi):
+            razones[i] = f"temperatura máx. Interlub {_fmt(hi[i])} °C"
             detalle[i] = None
             continue
-        txt = f"temperatura {_fmt(lo[i])} a {_fmt(hi[i])} vs {_fmt(flo)} a {_fmt(fhi)} °C {_marca(sim[i])}"
-        faltas = [
-            f"le faltan {_fmt(v)} °C {lado}"
-            for v, lado in [(falta_abajo[i], "abajo"), (falta_arriba[i], "arriba")]
-            if v > 0
-        ]
-        razones[i] = txt + (f" ({', '.join(faltas)})" if faltas else "")
-        detalle[i] = {"propiedad": "temperatura de uso", "ficha": rango_ficha, "interlub": rango_i,
-                      "marca": _marca(sim[i]), "nota": ", ".join(faltas)}
+        nota = f"le faltan {_fmt(falta[i])} °C" if falta[i] > 0 else ""
+        razones[i] = f"temperatura máx. {_fmt(hi[i])} vs {_fmt(fhi)} °C {_marca(sim[i])}" + (f" ({nota})" if nota else "")
+        detalle[i] = {"propiedad": "temperatura máxima", "ficha": f"{_fmt(fhi)} °C", "interlub": f"{_fmt(hi[i])} °C",
+                      "marca": _marca(sim[i]), "nota": nota}
     return sim, razones, detalle
 
 
-def recomendar(ficha, interlub, k=5, sim_texto=None, peso_texto=0.0):
+def recomendar(ficha, interlub, k=5, sim_texto=None, peso_texto=0.0, alfa=None):
     """ficha: Series (one row of fichas_pdf.normalizar). interlub: DataFrame of DATOS_TEC_clean.csv.
+    alfa: weight of the cosine similarity in the score (default ALFA_COSENO).
     sim_texto: optional Series (index = interlub.index) with text similarity; shown as a column and
     mixed into the score with weight peso_texto (0 by default).
     Returns (DataFrame of the top k with score and reasons, list of warnings)."""
+    alfa = ALFA_COSENO if alfa is None else alfa
     f = _con_nlgi(ficha.to_frame().T).iloc[0]
-    cand, avisos = _filtrar(f, _con_nlgi(interlub))
+    catalogo = _con_nlgi(interlub)
+    cand, avisos = _filtrar(f, catalogo)
     if cand.empty:
         return pd.DataFrame(), avisos
 
@@ -247,9 +247,7 @@ def recomendar(ficha, interlub, k=5, sim_texto=None, peso_texto=0.0):
 
     # temperature: also a score, not only a filter (covering the full range beats covering it "almost")
     sim_t, razon_t, det_t = _temperatura(f, cand)
-    if pd.notna(f.get("temperatura_de_servicio_c_max")) or pd.notna(
-        f.get("temperatura_de_servicio_c_min")
-    ):
+    if pd.notna(f.get("temperatura_de_servicio_c_max")):
         posible += PESO_TEMPERATURA
         hay = sim_t.notna()
         num[hay] += PESO_TEMPERATURA * sim_t[hay]
@@ -307,7 +305,9 @@ def recomendar(ficha, interlub, k=5, sim_texto=None, peso_texto=0.0):
 
     media = (num / den).fillna(0.0)
     cobertura = (den / posible) if posible else den * 0
-    puntaje = media * np.sqrt(cobertura) * factor
+    tecnico = media * np.sqrt(cobertura) * factor
+    cos = S.coseno(f, cand, catalogo)
+    puntaje = (1 - alfa) * tecnico + alfa * cos.clip(lower=0)
     if sim_texto is not None:
         puntaje = (1 - peso_texto) * puntaje + peso_texto * sim_texto.loc[cand.index]
 
@@ -317,6 +317,8 @@ def recomendar(ficha, interlub, k=5, sim_texto=None, peso_texto=0.0):
         {
             "codigoproducto": cand["codigoproducto"],
             "puntaje": puntaje.round(3),
+            "tecnico": tecnico.round(3),
+            "coseno": cos.round(3),
             "parecido_tecnico": media.round(3),
             "cobertura": cobertura.round(2),
             "factor_critico": factor.round(2),
@@ -460,22 +462,19 @@ def propiedades(ficha, prod):
     visc = "viscosidad_del_aceite_base_a_40c_cst" if fam == "grasa" else "viscosidad_a_40c_cst"
     numerica(visc, "viscosidad", None)
 
-    # temperatura: cada extremo con la misma similitud que _temperatura (arriba pesa más que abajo)
-    for col, nombre, arriba in [(TEMP_COLS[0], "Temp. mínima", False), (TEMP_COLS[1], "Temp. máxima", True)]:
-        a, b = f.get(col), prod.get(col)
-        if pd.isna(a):
-            continue
+    # temperatura: solo la máxima, con la misma similitud que _temperatura (la mínima no se compara)
+    col = TEMP_COLS[1]
+    a, b = f.get(col), prod.get(col)
+    if pd.notna(a):
         a = float(a)
         if pd.isna(b):
-            fila(col, nombre, _num(a, "°C"), "—", "—", "sin", a=a)
-            continue
-        b = float(b)
-        falta = max(a - b, 0) if arriba else max(b - a, 0)
-        sim = 0.5 ** (falta / MITAD_VIDA_C) if arriba else min(max(1 - falta / FALTA_ABAJO_CERO, 0), 1)
-        margen = MITAD_VIDA_C * np.log2(1 / CUMPLE) if arriba else (1 - CUMPLE) * FALTA_ABAJO_CERO
-        banda = [a - margen, None] if arriba else [None, a + margen]
-        fila(col, nombre, _num(a, "°C"), _num(b, "°C"), _dif(a, b, False, "°C"), _estado(sim), a=a, b=b,
-             banda=banda, sim=sim)
+            fila(col, "Temp. máxima", _num(a, "°C"), "—", "—", "sin", a=a)
+        else:
+            b = float(b)
+            sim = 0.5 ** (max(a - b, 0) / MITAD_VIDA_C)
+            banda = [a - MITAD_VIDA_C * np.log2(1 / CUMPLE), None]
+            fila(col, "Temp. máxima", _num(a, "°C"), _num(b, "°C"), _dif(a, b, False, "°C"), _estado(sim), a=a,
+                 b=b, banda=banda, sim=sim)
 
     if bool(f.get("tiene_registro_nsf")) and pd.notna(f.get("tiene_registro_nsf")):
         tiene = bool(prod.get("tiene_registro_nsf")) and pd.notna(prod.get("tiene_registro_nsf"))
@@ -518,9 +517,9 @@ def _requisitos(f):
     for col, nombre in [("espesante", "Espesante"), ("aceite_base", "Aceite base")]:
         if pd.notna(f.get(col)):
             req.append({"propiedad": nombre, "valor": f"{f[col]} (como la ficha; se puede cambiar si cumple lo demás)"})
-    lo, hi = f.get(TEMP_COLS[0]), f.get(TEMP_COLS[1])
-    if pd.notna(lo) or pd.notna(hi):
-        req.append({"propiedad": "Temperatura de uso", "valor": f"cubrir {_rango(lo, hi)}"})
+    hi = f.get(TEMP_COLS[1])
+    if pd.notna(hi):
+        req.append({"propiedad": "Temperatura máxima de uso", "valor": f"≥ {_fmt(hi)} °C"})
     for col, (_, tipo_cmp, _) in COMPARACIONES.items():
         a = f.get(col)
         if pd.isna(a):
@@ -549,12 +548,9 @@ def _base_cercana(f, interlub):
 def _cambios(f, prod):
     """Qué le falta al producto base para cumplir la ficha, propiedad por propiedad."""
     cambios = []
-    lo, hi = f.get(TEMP_COLS[0]), f.get(TEMP_COLS[1])
-    plo, phi = prod.get(TEMP_COLS[0]), prod.get(TEMP_COLS[1])
+    hi, phi = f.get(TEMP_COLS[1]), prod.get(TEMP_COLS[1])
     if pd.notna(hi) and pd.notna(phi) and phi < hi:
         cambios.append(f"Temperatura máxima: subir de {_fmt(phi)} a {_fmt(hi)} °C (le faltan {_fmt(hi - phi)} °C).")
-    if pd.notna(lo) and pd.notna(plo) and plo > lo:
-        cambios.append(f"Temperatura mínima: bajar de {_fmt(plo)} a {_fmt(lo)} °C (le faltan {_fmt(plo - lo)} °C).")
     for col, (_, tipo_cmp, tol) in COMPARACIONES.items():
         a, b = f.get(col), prod.get(col)
         if pd.isna(a) or pd.isna(b):

@@ -64,6 +64,7 @@ function esqueleto() {
       <p class="cifra m"><span class="ent">0</span><span class="dec">.0</span><span class="pc">%</span></p>
       <div class="vernier" aria-hidden="true"><div class="principal"><i class="eje"></i><div class="vgrupo"></div></div></div>
       <p class="pie-v"></p>
+      <p class="mezcla m"></p>
     </div>
     <div class="mejor">
       <div class="mejor-cab"><span class="u pos"></span><span class="pastilla"><i></i><span></span></span></div>
@@ -196,6 +197,14 @@ function heroe(s, it, idx, k, d) {
   const dec = Math.round(it.pct * 10) % 10;
   r.querySelector(".pie-v").innerHTML = `Lectura vernier: la marca ámbar inferior coincide con la escala en la décima `
     + `<span class="m">.${dec}</span>. La marca en <span class="m">75</span> es el umbral de sustituto directo.`;
+  const mz = r.querySelector(".mezcla");
+  mz.hidden = it.tecnico == null;
+  if (it.tecnico != null) {
+    mz.innerHTML = `<span>Puntaje = técnico</span> ${it.tecnico.toFixed(1)} % × ${(1 - it.alfa).toFixed(2)} `
+      + `<span>+ similitud coseno</span> ${it.coseno.toFixed(2)} × ${it.alfa.toFixed(2)}`;
+    mz.title = "El parecido técnico compara propiedad por propiedad con tolerancias. La similitud coseno compara "
+      + "todas las propiedades juntas como un vector estandarizado (1 = apuntan igual). Se mezclan con estos pesos.";
+  }
   r.querySelector(".heroe").dataset.titular = d.titular; // lo lee la gente con lector de pantalla vía el título
 }
 

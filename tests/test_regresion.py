@@ -112,9 +112,9 @@ def test_recomienda_lo_que_llega_sin_cambiar_lo_de_la_ficha(catalogo, modelo):
     assert rec["cambio"] == "Espesante complejo de litio → complejo sulfonato de calcio"
     assert rec["se_aleja_de_la_ficha"]  # es el único que llega, aunque cambie el espesante de la ficha
 
-    # si un cambio de aceite base también llega, se prefiere porque no toca el espesante de la ficha
-    ficha_pao = pd.Series({**ficha.to_dict(), "aceite_base": "pao", "punto_de_gota_c": 233.0})
-    tabla, rec = RG.ordenar(RG.modificaciones(modelo, base(catalogo), ficha=ficha_pao))
+    # si un cambio de aceite base también llega con margen, se prefiere porque no toca el espesante de la ficha
+    ficha_pao = pd.Series({**ficha.to_dict(), "aceite_base": "pao", "punto_de_gota_c": 222.5})
+    tabla, rec = RG.ordenar(RG.modificaciones(modelo, base(catalogo, punto_de_gota_c=222.0), ficha=ficha_pao))
     assert rec["cambio"] == "Aceite base mineral → pao" and not rec["se_aleja_de_la_ficha"]
 
 
@@ -123,3 +123,48 @@ def test_sin_recomendacion_si_la_base_ya_llega_o_nada_llega(catalogo, modelo):
     assert rec is None  # la base (230 °C) ya llega
     _, rec = RG.ordenar(RG.modificaciones(modelo, base(catalogo), objetivo=300))
     assert rec is None  # ningún cambio solo alcanza
+
+
+@pytest.fixture(scope="module")
+def con_tope(catalogo):
+    """El mismo catálogo 60 °C más arriba, con el tope de medición: así una buena parte queda en 304."""
+    return catalogo.assign(punto_de_gota_c=(catalogo["punto_de_gota_c"] + 60).clip(upper=RG.TOPE))
+
+
+def test_tobit_corrige_el_sesgo_del_tope(con_tope):
+    """Con muchas grasas en el tope, OLS achica los efectos y el Tobit los recupera."""
+    assert (con_tope["punto_de_gota_c"] >= RG.TOPE).mean() > 0.1
+    ols, tob = RG.ajustar(con_tope), RG.ajustar_tobit(con_tope)
+    for nombre, real in [("espesante: complejo sulfonato de calcio", 35), ("nlgi", B_NLGI)]:
+        assert abs(tob.params[nombre] - real) < abs(ols.params[nombre] - real)
+        assert tob.params[nombre] == pytest.approx(real, abs=4)
+    assert tob.sigma == pytest.approx(4, abs=1.5)
+    assert tob.censurados == (con_tope["punto_de_gota_c"] >= RG.TOPE).sum()
+
+
+def test_intervalo_de_prediccion_y_probabilidad(con_tope):
+    m = RG.ajustar_tobit(con_tope)
+    t = RG.modificaciones(m, base(con_tope), objetivo=255)
+    fila = t.set_index("cambio")
+    sin = fila.loc["Sin cambios"]
+    assert sin["pi_bajo_c"] == sin["pi_alto_c"] == 230 and sin["prob_cumple"] == 0  # medida: nada que predecir
+    sulf = fila.loc["Espesante complejo de litio → complejo sulfonato de calcio"]
+    # la predicción de una grasa concreta es más ancha que el intervalo del efecto promedio
+    assert sulf["pi_alto_c"] - sulf["pi_bajo_c"] > sulf["ic_alto_c"] - sulf["ic_bajo_c"]
+    assert sulf["prob_cumple"] > RG.PROB_SEGURA and sulf["cumple_seguro"]
+    poli = fila.loc["Espesante complejo de litio → poliurea"]
+    assert poli["prob_cumple"] < 0.01 and not poli["cumple"]
+
+
+def test_errores_robustos_y_bootstrap(con_tope):
+    e = RG.errores_bootstrap(con_tope, n=60)
+    assert {"ee_clasico", "ee_robusto", "ee_bootstrap"} <= set(e.columns)
+    assert ((e["ee_bootstrap"] / e["ee_robusto"]).between(0.5, 2)).all()  # con datos bien portados coinciden
+    m = RG.ajustar_tobit(con_tope, bootstrap=60)
+    assert m.errores.startswith("bootstrap")
+    assert np.allclose(np.sqrt(np.diag(m.cov)), e["ee_bootstrap"].to_numpy(), rtol=1e-6)
+
+
+def test_validacion_tobit(con_tope):
+    v = RG.validar(con_tope, k=4, metodo="tobit")
+    assert (v["rmse_modelo"] < v["rmse_promedio"]).all()
