@@ -4,11 +4,11 @@ Interlub que mejor encajan y explica por qué.
 Capas:
 1. Filtros (descartan): misma familia (si la ficha no la dice, fichas_pdf la deduce); la temperatura máxima de
    servicio de Interlub llega a la de la ficha (tolerancia de 5 °C); si la ficha es grado alimenticio (NSF/H1),
-   solo productos con registro NSF. La temperatura MÍNIMA no filtra ni puntúa: en el catálogo es solo el extremo
-   bajo del rango de servicio y no dice nada del desempeño del producto. Si la de Interlub queda más de TOL_FRIO
-   arriba de la de la ficha, solo se avisa (arranque en frío), sin cambiar el orden.
+   solo productos con registro NSF. La temperatura mínima no filtra (con una ficha de −40 °C dejaría muy pocos
+   candidatos), pero puntúa: ver 2.
 2. Parecido técnico (ordena): cada propiedad que tienen ambos productos aporta una similitud entre 0 y 1 con
-   tolerancias técnicas (ver COMPARACIONES); la temperatura también suma. Espesante y aceite base suman si
+   tolerancias técnicas (ver COMPARACIONES); la temperatura máxima también suma. La temperatura mínima es una
+   propiedad más de COMPARACIONES: dice hasta dónde la grasa sigue bombeable y deja arrancar el equipo en frío. Espesante y aceite base suman si
    coinciden. Los datos faltantes no castigan, pero un producto comparado en pocas propiedades pesa menos
    (cobertura).
 3. Propiedades críticas (NLGI, viscosidad, temperatura máxima): además de promediarse, multiplican el puntaje por
@@ -44,11 +44,10 @@ import numpy as np
 import pandas as pd
 import similitud as S
 
-# Temperatura: solo cuenta la máxima. La vida de una grasa/aceite se reduce a la mitad por cada ~10 °C de más
-# (oxidación). La mínima es el extremo bajo del rango de servicio: no mide desempeño, así que no filtra ni puntúa.
+# Temperatura máxima: filtra y puntúa. La vida de una grasa/aceite se reduce a la mitad por cada ~10 °C de más
+# (oxidación). La mínima (arranque y bombeo en frío) puntúa como las demás propiedades, en COMPARACIONES.
 TOL_TEMP_ARRIBA = 5  # °C: el filtro acepta productos a los que les falte hasta esto en el límite superior
 MITAD_VIDA_C = 10  # °C faltantes arriba con los que la similitud baja a la mitad (0.5 ** (falta / 10))
-TOL_FRIO = 10  # °C: si la mínima de Interlub queda más arriba que esto de la de la ficha, se avisa (sin puntuar)
 PESO_TEMPERATURA = 1.5
 # properties a substitute cannot get wrong: each multiplies the score by (PISO_CRITICO + (1 - PISO_CRITICO) × sim),
 # i.e. ✓ ≈ ×1, ~ ≈ ×0.75, ✗ = ×0.5. Temperature is critical too (see recomendar).
@@ -64,10 +63,13 @@ ALFA_COSENO = 0.2  # peso del coseno en el puntaje (0 = solo técnico, 1 = solo 
 #                 baja linealmente y llega a 0 cuando le faltan `tolerancia` °C
 #   "mayor_rel":  igual pero relativa (0.4 = le falta un 40 %)
 #   "menor_rel":  propiedad donde menos es mejor (desgaste); castiga si Interlub es mayor
+#   "menor_abs":  en °C, donde menos es mejor (temperatura mínima): si Interlub llega igual de abajo o más ✓; si
+#                 se queda arriba, baja linealmente y llega a 0 cuando le faltan `tolerancia` °C (4 °C ✓, 10 °C ~)
 COMPARACIONES = {
     "nlgi": (2.0, "nlgi", None),
     "viscosidad_del_aceite_base_a_40c_cst": (1.5, "viscosidad", None),
     "viscosidad_a_40c_cst": (2.0, "viscosidad", None),
+    "temperatura_de_servicio_c_min": (1.0, "menor_abs", 20),
     "indice_de_viscosidad": (0.5, "mayor_rel", 0.3),
     "punto_de_gota_c": (1.0, "mayor_abs", 20),  # 10 °C por debajo -> ~
     "punto_de_flama_c": (0.5, "mayor_abs", 40),
@@ -85,6 +87,7 @@ ETIQUETAS = {
     "nlgi": "NLGI",
     "viscosidad_del_aceite_base_a_40c_cst": "visc. aceite base",
     "viscosidad_a_40c_cst": "visc. 40 °C",
+    "temperatura_de_servicio_c_min": "temperatura mín.",
     "indice_de_viscosidad": "índice visc.",
     "punto_de_gota_c": "punto de gota",
     "punto_de_flama_c": "punto de flama",
@@ -129,6 +132,8 @@ def _similitud(tipo, a, b, tol):
         sim = 1 - ((a - b) / abs(a)).clip(lower=0) / tol
     elif tipo == "menor_rel":
         sim = 1 - ((b - a) / abs(a)).clip(lower=0) / tol
+    elif tipo == "menor_abs":
+        sim = 1 - (b - a).clip(lower=0) / tol
     else:
         raise ValueError(tipo)
     return sim.clip(0, 1)
@@ -180,25 +185,12 @@ def _advertencias(f, prod):
             avisos.append(f"Cambia el {nombre} ({a} → {b}).")
     if avisos:
         avisos.append("Si el equipo ya tiene otra grasa/aceite, hay que limpiar o purgar, o probar la compatibilidad.")
-    frio = aviso_frio(f, prod)
-    if frio:
-        avisos.append(frio)
     return avisos
-
-
-def aviso_frio(f, prod):
-    """Texto de aviso si la temperatura mínima de Interlub queda más de TOL_FRIO arriba de la de la ficha (None si
-    no). No cambia el puntaje: la mínima no mide desempeño, pero si el equipo arranca en frío conviene saberlo."""
-    a, b = f.get("temperatura_de_servicio_c_min"), prod.get("temperatura_de_servicio_c_min")
-    if pd.isna(a) or pd.isna(b) or b - a <= TOL_FRIO:
-        return None
-    return (f"La ficha declara servicio desde {_fmt(a)} °C y el producto Interlub desde {_fmt(b)} °C. No cambia la "
-            "recomendación; solo importa si el equipo arranca o trabaja por debajo de esa temperatura.")
 
 
 def _temperatura(f, cand):
     """Similarity of the maximum service temperature (1 = reaches the ficha's) and the reason text per product.
-    The minimum is not scored (see TOL_FRIO)."""
+    The minimum is scored with the other properties (COMPARACIONES, "menor_abs")."""
     fhi = f.get("temperatura_de_servicio_c_max")
     hi = cand["temperatura_de_servicio_c_max"]
     falta = (fhi - hi).clip(lower=0) if pd.notna(fhi) else hi * 0
@@ -245,7 +237,7 @@ def recomendar(ficha, interlub, k=5, sim_texto=None, peso_texto=0.0, alfa=None):
         """Multiply the score by the critical penalty; missing values (NaN) do not penalize."""
         factor.update(factor * (PISO_CRITICO + (1 - PISO_CRITICO) * sim.dropna()))
 
-    # temperature: also a score, not only a filter (covering the full range beats covering it "almost")
+    # maximum temperature: also a score, not only a filter (reaching it beats reaching it "almost")
     sim_t, razon_t, det_t = _temperatura(f, cand)
     if pd.notna(f.get("temperatura_de_servicio_c_max")):
         posible += PESO_TEMPERATURA
@@ -349,7 +341,7 @@ def comparar(ficha, interlub, recs):
         "nlgi",
         "temperatura_de_servicio_c_min",
         "temperatura_de_servicio_c_max",
-        *[c for c in COMPARACIONES if c != "nlgi"],
+        *[c for c in COMPARACIONES if c not in ("nlgi", "temperatura_de_servicio_c_min")],
         "tiene_registro_nsf",
     ]
     f = _con_nlgi(ficha.to_frame().T).iloc[0]
@@ -370,7 +362,8 @@ def comparar(ficha, interlub, recs):
 CUMPLE = 0.8  # similitud desde la que una propiedad cuenta como ✓ (la misma frontera que _marca)
 NOMBRES = {
     "nlgi": ("Grado NLGI", ""), "viscosidad_del_aceite_base_a_40c_cst": ("Visc. aceite base a 40 °C", "cSt"),
-    "viscosidad_a_40c_cst": ("Viscosidad a 40 °C", "cSt"), "indice_de_viscosidad": ("Índice de viscosidad", ""),
+    "viscosidad_a_40c_cst": ("Viscosidad a 40 °C", "cSt"), "temperatura_de_servicio_c_min": ("Temp. mínima", "°C"),
+    "indice_de_viscosidad": ("Índice de viscosidad", ""),
     "punto_de_gota_c": ("Punto de gota", "°C"), "punto_de_flama_c": ("Punto de flama", "°C"),
     "punto_de_soldadura_cuatro_bolas_kgf": ("4 bolas, soldadura", "kgf"),
     "desgaste_cuatro_bolas_mm": ("4 bolas, desgaste", "mm"), "carga_timken_ok_lb": ("Timken OK", "lb"),
@@ -396,7 +389,7 @@ def _estado(sim):
 
 def _banda(tipo_cmp, a, tol, tipo):
     """Rango del valor Interlub con el que la propiedad sale ✓ (None = sin límite de ese lado)."""
-    if (tipo == ">" and tipo_cmp == "menor_rel") or (tipo == "<" and tipo_cmp.startswith("mayor")):
+    if (tipo == ">" and tipo_cmp.startswith("menor")) or (tipo == "<" and tipo_cmp.startswith("mayor")):
         return [None, None]  # con ese signo en la ficha cualquier valor cumple
     falta = 1 - CUMPLE
     if tipo_cmp == "nlgi":
@@ -408,6 +401,8 @@ def _banda(tipo_cmp, a, tol, tipo):
         return [a - falta * tol, None]
     if tipo_cmp == "mayor_rel":
         return [a - falta * tol * abs(a), None]
+    if tipo_cmp == "menor_abs":
+        return [None, a + falta * tol]
     return [None, a + falta * tol * abs(a)]  # menor_rel
 
 
@@ -462,7 +457,8 @@ def propiedades(ficha, prod):
     visc = "viscosidad_del_aceite_base_a_40c_cst" if fam == "grasa" else "viscosidad_a_40c_cst"
     numerica(visc, "viscosidad", None)
 
-    # temperatura: solo la máxima, con la misma similitud que _temperatura (la mínima no se compara)
+    # temperatura: la mínima (como las demás propiedades) y la máxima, con la misma similitud que _temperatura
+    numerica(TEMP_COLS[0], *COMPARACIONES[TEMP_COLS[0]][1:])
     col = TEMP_COLS[1]
     a, b = f.get(col), prod.get(col)
     if pd.notna(a):
@@ -482,7 +478,7 @@ def propiedades(ficha, prod):
              "ok" if tiene else "no")
 
     for col, (_, tipo_cmp, tol) in COMPARACIONES.items():
-        if col not in ("nlgi", "viscosidad_del_aceite_base_a_40c_cst", "viscosidad_a_40c_cst"):
+        if col not in ("nlgi", "viscosidad_del_aceite_base_a_40c_cst", "viscosidad_a_40c_cst", TEMP_COLS[0]):
             numerica(col, tipo_cmp, tol)
     return filas
 
@@ -492,10 +488,11 @@ def propiedades(ficha, prod):
 UMBRAL_DIRECTO = 0.75  # puntaje desde el que un producto Interlub cuenta como sustituto directo
 TEMP_COLS = ["temperatura_de_servicio_c_min", "temperatura_de_servicio_c_max"]
 # cómo se expresa el requisito de cada propiedad numérica en la especificación del producto nuevo
-SENTIDO = {"nlgi": "=", "viscosidad": "≈", "mayor_abs": "≥", "mayor_rel": "≥", "menor_rel": "≤"}
+SENTIDO = {"nlgi": "=", "viscosidad": "≈", "mayor_abs": "≥", "mayor_rel": "≥", "menor_rel": "≤", "menor_abs": "≤"}
 NOMBRES_REQ = {
     "nlgi": "Grado NLGI", "viscosidad_del_aceite_base_a_40c_cst": "Viscosidad del aceite base a 40 °C (cSt)",
-    "viscosidad_a_40c_cst": "Viscosidad a 40 °C (cSt)", "indice_de_viscosidad": "Índice de viscosidad",
+    "viscosidad_a_40c_cst": "Viscosidad a 40 °C (cSt)", "temperatura_de_servicio_c_min": "Temperatura mínima de uso (°C)",
+    "indice_de_viscosidad": "Índice de viscosidad",
     "punto_de_gota_c": "Punto de gota (°C)", "punto_de_flama_c": "Punto de flama (°C)",
     "punto_de_soldadura_cuatro_bolas_kgf": "Soldadura 4 bolas (kgf)", "desgaste_cuatro_bolas_mm": "Desgaste 4 bolas (mm)",
     "carga_timken_ok_lb": "Carga Timken OK (lb)",
@@ -545,12 +542,10 @@ def _base_cercana(f, interlub):
     return None if recs.empty else recs.index[0]
 
 
-def _cambios(f, prod):
-    """Qué le falta al producto base para cumplir la ficha, propiedad por propiedad."""
-    cambios = []
-    hi, phi = f.get(TEMP_COLS[1]), prod.get(TEMP_COLS[1])
-    if pd.notna(hi) and pd.notna(phi) and phi < hi:
-        cambios.append(f"Temperatura máxima: subir de {_fmt(phi)} a {_fmt(hi)} °C (le faltan {_fmt(hi - phi)} °C).")
+def faltantes(f, prod):
+    """Propiedades de COMPARACIONES (en orden) en que el producto no cumple la ficha: su similitud queda abajo de
+    0.8 (fuera de lo que se marca ✓) y el > o < de la ficha no lo deja pasar. Es el mismo criterio de _cambios."""
+    faltan = []
     for col, (_, tipo_cmp, tol) in COMPARACIONES.items():
         a, b = f.get(col), prod.get(col)
         if pd.isna(a) or pd.isna(b):
@@ -559,6 +554,19 @@ def _cambios(f, prod):
         tipo = f.get(col + "_tipo")
         if (tipo == ">" and b >= a) or (tipo == "<" and b <= a) or sim >= 0.8:
             continue
+        faltan.append(col)
+    return faltan
+
+
+def _cambios(f, prod):
+    """Qué le falta al producto base para cumplir la ficha, propiedad por propiedad."""
+    cambios = []
+    hi, phi = f.get(TEMP_COLS[1]), prod.get(TEMP_COLS[1])
+    if pd.notna(hi) and pd.notna(phi) and phi < hi:
+        cambios.append(f"Temperatura máxima: subir de {_fmt(phi)} a {_fmt(hi)} °C (le faltan {_fmt(hi - phi)} °C).")
+    for col in faltantes(f, prod):
+        tipo_cmp = COMPARACIONES[col][1]
+        a, b = f[col], prod[col]
         m = re.fullmatch(r"(.*?)\s*\((.*)\)", NOMBRES_REQ[col])
         nombre, unidad = (m[1], " " + m[2]) if m else (NOMBRES_REQ[col], "")
         if col == "nlgi":
@@ -567,6 +575,9 @@ def _cambios(f, prod):
             cambios.append(f"{nombre}: pasar de {_fmt(b)} a {_fmt(a)}{unidad} (grado o mezcla del aceite base).")
         elif tipo_cmp == "menor_rel":
             cambios.append(f"{nombre}: bajar de {_fmt(b)} a {_fmt(a)}{unidad} o menos (aditivos antidesgaste).")
+        elif tipo_cmp == "menor_abs":
+            cambios.append(f"{nombre}: bajar de {_fmt(b)} a {_fmt(a)}{unidad} o menos (aceite base de menor "
+                           "viscosidad o sintético, como PAO o éster).")
         else:
             cambios.append(f"{nombre}: subir de {_fmt(b)} a {_fmt(a)}{unidad} o más.")
     for col, nombre in [("espesante", "espesante"), ("aceite_base", "aceite base")]:
@@ -607,10 +618,19 @@ def _pistas(f, interlub, prod=None):
     return pistas
 
 
+def que_le_falta(ficha, interlub, codigo):
+    """Lo que le falta al producto Interlub `codigo` para cumplir la ficha (para el mejor sustituto cuando no es
+    perfecto): cambios (textos, como en propuesta_nuevo) y faltan (columnas numéricas en que se queda corto)."""
+    f = _con_nlgi(ficha.to_frame().T).iloc[0]
+    prod = _con_nlgi(interlub[interlub["codigoproducto"] == codigo]).iloc[0]
+    return {"cambios": _cambios(f, prod), "faltan": faltantes(f, prod)}
+
+
 def propuesta_nuevo(ficha, interlub, recs=None):
     """Especificación de un producto a desarrollar cuando Interlub no tiene un sustituto directo.
     Devuelve un dict con: requisitos (lista de {propiedad, valor}), base (codigoproducto o None), base_puntaje,
-    cambios (lista de textos) y pistas (lista de textos)."""
+    cambios (lista de textos), faltan (columnas numéricas en que la base se queda corta) y pistas (lista de
+    textos)."""
     f = _con_nlgi(ficha.to_frame().T).iloc[0]
     cat = _con_nlgi(interlub)
     i_base = _base_cercana(f, interlub)
@@ -623,5 +643,6 @@ def propuesta_nuevo(ficha, interlub, recs=None):
         "base": None if prod is None else prod["codigoproducto"],
         "base_puntaje": puntaje,
         "cambios": [] if prod is None else _cambios(f, prod),
+        "faltan": [] if prod is None else faltantes(f, prod),
         "pistas": _pistas(f, cat, prod),
     }

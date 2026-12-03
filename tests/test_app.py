@@ -255,14 +255,16 @@ def test_propone_producto_nuevo_si_nadie_cumple():
     assert "Especificación para sustituir" in texto(at)
     assert "De qué producto partir" in texto(at)
     assert any("especificación" in b.label.lower() for b in at.get("download_button"))
-    assert 'class="nuevo-modelo"' not in texto(at)  # 6 grasas no alcanzan para la regresión
+    assert 'class="caja reg"' not in texto(at)  # 6 grasas no alcanzan para la regresión
 
 
-def test_producto_nuevo_dice_que_cambio_predice_la_regresion(tmp_path, monkeypatch):
+@pytest.fixture
+def catalogo_grande(tmp_path, monkeypatch):
+    """El catálogo de prueba repetido 10 veces con aceite base al azar y ruido en el punto de gota: 60 grasas,
+    suficientes para la regresión."""
     import numpy as np
     import pandas as pd
 
-    # catálogo de prueba repetido 10 veces con aceite base al azar y ruido en el punto de gota: 60 grasas
     rng = np.random.default_rng(3)
     copias = []
     for i in range(10):
@@ -276,14 +278,34 @@ def test_producto_nuevo_dice_que_cambio_predice_la_regresion(tmp_path, monkeypat
     pd.concat(copias).to_csv(ruta, index=False)
     monkeypatch.setenv("INTERLUB_CSV", str(ruta))
 
+
+def test_producto_nuevo_dice_que_cambio_predice_la_regresion(catalogo_grande):
     at = abrir()
+    at.selectbox(key="espesante").set_value("complejo de litio")
     at.selectbox(key="nlgi").set_value("2")
-    at.number_input(key="tmax").set_value(230.0)
-    at.number_input(key="gota_v").set_value(290.0)
+    at.number_input(key="visc").set_value(220.0)
+    at.number_input(key="tmax").set_value(230.0)  # nadie llega: producto nuevo a partir de G-LITIO-2 (~280 °C)
+    at.number_input(key="gota_v").set_value(300.0)
     at.run()
     assert not at.exception
-    assert 'class="nuevo-modelo"' in texto(at)
-    assert "Qué cambio predice el modelo" in texto(at) and "IC 95 %" in texto(at)
+    assert "Especificación para sustituir" in texto(at)
+    assert 'class="caja reg"' in texto(at)
+    assert "Regresión · punto de gota" in texto(at) and "IC 95 %" in texto(at)
+
+
+@pytest.mark.parametrize(("gota", "aparece"), [(295.0, True), (265.0, False)])
+def test_regresion_para_el_sustituto_si_no_llega_al_punto_de_gota(catalogo_grande, gota, aparece):
+    at = abrir()
+    at.selectbox(key="espesante").set_value("complejo de litio")
+    at.selectbox(key="nlgi").set_value("2")
+    at.number_input(key="visc").set_value(220.0)
+    at.number_input(key="tmax").set_value(150.0)
+    at.number_input(key="gota_v").set_value(gota)
+    at.run()
+    assert not at.exception
+    assert "Especificación para sustituir" not in texto(at)  # hay sustituto directo
+    assert ("Qué le falta a" in texto(at)) is aparece
+    assert ('class="caja reg"' in texto(at)) is aparece
 
 
 def test_no_propone_nuevo_si_hay_sustituto_directo():

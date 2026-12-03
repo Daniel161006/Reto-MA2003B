@@ -177,14 +177,21 @@ def _ficha():
     return pd.Series(_prod("FICHA", nombre_producto="FICHA"))
 
 
-def test_la_temperatura_minima_no_filtra_ni_puntua():
-    cat = pd.DataFrame([_prod("IGUAL"), _prod("FRIO-40", temperatura_de_servicio_c_min=20)])  # 40 °C más arriba
-    recs, _ = R.recomendar(_ficha(), cat, k=2)
+def test_la_temperatura_minima_puntua_pero_no_filtra():
+    cat = pd.DataFrame([_prod("IGUAL"), _prod("MAS-FRIA", temperatura_de_servicio_c_min=-40),
+                        _prod("FRIO-10", temperatura_de_servicio_c_min=-10), _prod("FRIO-40", temperatura_de_servicio_c_min=20)])
+    recs, _ = R.recomendar(_ficha(), cat, k=4)
     p = recs.set_index("codigoproducto")
-    assert set(p.index) == {"IGUAL", "FRIO-40"}
-    assert p.at["IGUAL", "tecnico"] == p.at["FRIO-40", "tecnico"]
-    assert "arranca" in p.at["FRIO-40", "advertencias"] and p.at["IGUAL", "advertencias"] == ""
-    assert R.aviso_frio(_ficha(), _prod("X", temperatura_de_servicio_c_min=-12)) is None  # dentro de TOL_FRIO
+    assert set(p.index) == {"IGUAL", "MAS-FRIA", "FRIO-10", "FRIO-40"}  # no descarta a nadie
+    assert p.at["IGUAL", "tecnico"] == p.at["MAS-FRIA", "tecnico"]  # bajar más que la ficha no resta
+    assert p.at["IGUAL", "tecnico"] > p.at["FRIO-10", "tecnico"] > p.at["FRIO-40", "tecnico"]
+    assert "temperatura mín. -20 vs -10 ~" in p.at["FRIO-10", "por_que"]
+
+    fila = _props(_ficha(), _prod("FRIO-10", temperatura_de_servicio_c_min=-10))["temperatura_de_servicio_c_min"]
+    assert fila["estado"] == "cerca" and fila["sim"] == 0.5 and fila["banda"] == [None, -16.0]
+    prod = R._con_nlgi(pd.DataFrame([_prod("FRIO-40", temperatura_de_servicio_c_min=20)])).iloc[0]
+    assert R.faltantes(_ficha(), prod) == ["temperatura_de_servicio_c_min"]
+    assert any("bajar de 20 a -20 °C o menos" in c for c in R._cambios(_ficha(), prod))
 
 
 def test_filtro_temperatura_maxima():
@@ -220,7 +227,8 @@ def test_propone_nuevo_si_nadie_cumple_temperatura(interlub):
     p = R.propuesta_nuevo(f, interlub, recs)
     assert p["base"] == "G-LITIO-2"  # lo más parecido en lo demás
     assert any("Temperatura máxima: subir de 160 a 230" in c for c in p["cambios"])
-    assert not any("Temperatura mínima" in c for c in p["cambios"])
+    assert any("Temperatura mínima de uso: bajar de -20 a -30 °C o menos" in c for c in p["cambios"])
+    assert {"propiedad": "Temperatura mínima de uso (°C)", "valor": "≤ -30"} in p["requisitos"]
     assert any("Punto de gota: subir de 280 a 300" in c for c in p["cambios"])
     assert any("Ningún producto del catálogo llega a 230" in t for t in p["pistas"])
     assert {"propiedad": "Temperatura máxima de uso", "valor": "≥ 230 °C"} in p["requisitos"]
@@ -271,7 +279,7 @@ def test_propiedades_igual_cumple_todo():
     p = _props(_ficha(), _prod("IGUAL"))
     assert {"familia", "nlgi", "espesante", "aceite_base", "viscosidad_del_aceite_base_a_40c_cst",
             "temperatura_de_servicio_c_max"} <= set(p)
-    assert "temperatura_de_servicio_c_min" not in p  # la mínima no se compara
+    assert p["temperatura_de_servicio_c_min"]["ficha"] == "−20 °C"
     assert all(x["estado"] == "ok" for x in p.values())
     assert p["temperatura_de_servicio_c_max"]["ficha"] == "150 °C"
 
@@ -317,3 +325,14 @@ def test_puntaje_mezcla_tecnico_y_coseno(interlub):
     assert recs["coseno"].between(-1, 1).all()
     solo_tecnico, _ = R.recomendar(ficha, interlub, k=len(interlub), alfa=0)
     assert (solo_tecnico["puntaje"] == solo_tecnico["tecnico"]).all()
+
+
+def test_que_le_falta_al_sustituto():
+    ficha = pd.Series({**_prod("FICHA", nombre_producto="FICHA"), "carga_timken_ok_lb": 50.0,
+                       "punto_de_gota_c": 260.0, "punto_de_soldadura_cuatro_bolas_kgf": 400.0})
+    cat = pd.DataFrame([_prod("P", carga_timken_ok_lb=45.0, punto_de_gota_c=258.0,
+                              punto_de_soldadura_cuatro_bolas_kgf=500.0)])
+    q = R.que_le_falta(ficha, cat, "P")
+    # Timken 10 % abajo sí falta; 2 °C de punto de gota quedan dentro de la tolerancia; soldadura de más no falta
+    assert q["faltan"] == ["carga_timken_ok_lb"]
+    assert q["cambios"] == ["Carga Timken OK: subir de 45 a 50 lb o más."]

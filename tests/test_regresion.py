@@ -69,11 +69,11 @@ def test_dice_que_cambio_alcanza_el_objetivo(catalogo, modelo):
     t = RG.modificaciones(modelo, base(catalogo), objetivo=255)
     fila = t.set_index("cambio")
     sulf = fila.loc["Espesante complejo de litio → complejo sulfonato de calcio"]
-    assert sulf["efecto_c"] == pytest.approx(35, abs=3)
-    assert sulf["esperado_c"] == pytest.approx(230 + sulf["efecto_c"])
+    assert sulf["efecto"] == pytest.approx(35, abs=3)
+    assert sulf["esperado"] == pytest.approx(230 + sulf["efecto"])
     assert sulf["cumple"] and sulf["cumple_seguro"]
     assert not fila.loc["Espesante complejo de litio → poliurea", "cumple"]
-    assert t.iloc[0]["cambio"] == "Sin cambios" and t.iloc[0]["efecto_c"] == 0
+    assert t.iloc[0]["cambio"] == "Sin cambios" and t.iloc[0]["efecto"] == 0
 
 
 def test_primero_ajusta_lo_que_pide_la_ficha(catalogo, modelo):
@@ -82,7 +82,7 @@ def test_primero_ajusta_lo_que_pide_la_ficha(catalogo, modelo):
     t = RG.modificaciones(modelo, base(catalogo), ficha=ficha)
     assert t.attrs["objetivo"] == 240
     assert t.iloc[0]["cambio"] == "Ajustar a la ficha (NLGI 2 → 3)"
-    assert t.iloc[0]["efecto_c"] == pytest.approx(modelo.params["nlgi"])
+    assert t.iloc[0]["efecto"] == pytest.approx(modelo.params["nlgi"])
     assert t.iloc[1]["cambio"].endswith("+ ajustar a la ficha")
 
 
@@ -90,7 +90,7 @@ def test_objetivo_sobre_el_tope_no_se_puede_confirmar(catalogo, modelo):
     t = RG.modificaciones(modelo, base(catalogo, punto_de_gota_c=304.0), objetivo=318)
     assert t.attrs["objetivo_sobre_tope"] and t.attrs["base_en_tope"]
     assert t["cumple"].isna().all()
-    assert (t["esperado_c"] <= RG.TOPE).all()
+    assert (t["esperado"] <= RG.TOPE).all()
 
 
 def test_sin_tabla_para_aceites_o_espesantes_desconocidos(catalogo, modelo):
@@ -147,10 +147,10 @@ def test_intervalo_de_prediccion_y_probabilidad(con_tope):
     t = RG.modificaciones(m, base(con_tope), objetivo=255)
     fila = t.set_index("cambio")
     sin = fila.loc["Sin cambios"]
-    assert sin["pi_bajo_c"] == sin["pi_alto_c"] == 230 and sin["prob_cumple"] == 0  # medida: nada que predecir
+    assert sin["pi_bajo"] == sin["pi_alto"] == 230 and sin["prob_cumple"] == 0  # medida: nada que predecir
     sulf = fila.loc["Espesante complejo de litio → complejo sulfonato de calcio"]
     # la predicción de una grasa concreta es más ancha que el intervalo del efecto promedio
-    assert sulf["pi_alto_c"] - sulf["pi_bajo_c"] > sulf["ic_alto_c"] - sulf["ic_bajo_c"]
+    assert sulf["pi_alto"] - sulf["pi_bajo"] > sulf["ic_alto"] - sulf["ic_bajo"]
     assert sulf["prob_cumple"] > RG.PROB_SEGURA and sulf["cumple_seguro"]
     poli = fila.loc["Espesante complejo de litio → poliurea"]
     assert poli["prob_cumple"] < 0.01 and not poli["cumple"]
@@ -168,3 +168,52 @@ def test_errores_robustos_y_bootstrap(con_tope):
 def test_validacion_tobit(con_tope):
     v = RG.validar(con_tope, k=4, metodo="tobit")
     assert (v["rmse_modelo"] < v["rmse_promedio"]).all()
+
+
+@pytest.fixture(scope="module")
+def con_otras(catalogo):
+    """El catálogo sintético con Timken (efecto aditivo) y soldadura (efecto multiplicativo) conocidos."""
+    rng = np.random.default_rng(11)
+    sulf = (catalogo["espesante"] == "complejo sulfonato de calcio").to_numpy()
+    timken = 45 + 10 * sulf + 2 * catalogo["grado_nlgi_por_penetracion"] + rng.normal(0, 2, len(catalogo))
+    soldadura = 300 * np.exp(0.5 * sulf + rng.normal(0, 0.05, len(catalogo)))
+    return catalogo.assign(carga_timken_ok_lb=timken.round(), punto_de_soldadura_cuatro_bolas_kgf=soldadura.round())
+
+
+def test_otras_propiedades(con_otras):
+    timken = RG.ajustar_modelo(con_otras, "timken")
+    assert timken.metodo == "ols" and timken.prop == "timken"  # sin tope de medición no hace falta el Tobit
+    assert timken.params["espesante: complejo sulfonato de calcio"] == pytest.approx(10, abs=1.5)
+    t, rec = RG.ordenar(RG.modificaciones(timken, base(con_otras, carga_timken_ok_lb=50.0), objetivo=58))
+    assert t.attrs["unidad"] == "lb" and not t.attrs["relativo"]
+    assert rec["cambio"] == "Espesante complejo de litio → complejo sulfonato de calcio"
+    assert rec["esperado"] == pytest.approx(50 + rec["efecto"])
+
+
+def test_propiedad_en_logaritmo_da_efectos_en_porcentaje(con_otras):
+    m = RG.ajustar_modelo(con_otras, "soldadura")
+    t = RG.modificaciones(m, base(con_otras, punto_de_soldadura_cuatro_bolas_kgf=300.0), objetivo=450)
+    assert t.attrs["relativo"]
+    sulf = t.set_index("cambio").loc["Espesante complejo de litio → complejo sulfonato de calcio"]
+    assert sulf["efecto"] == pytest.approx(np.expm1(0.5), abs=0.06)  # +65 %
+    assert sulf["esperado"] == pytest.approx(300 * (1 + sulf["efecto"]))
+    assert sulf["ic_bajo"] < sulf["efecto"] < sulf["ic_alto"] and sulf["cumple_seguro"]
+    v = RG.validar(con_otras, k=4, prop="soldadura")
+    assert (v["rmse_modelo"] < v["rmse_promedio"]).all()
+
+
+def test_menos_es_mejor_con_valores_negativos(catalogo):
+    """Temperatura mínima: valores bajo cero (no se descartan) y "llegar" es quedar en el objetivo o más abajo."""
+    rng = np.random.default_rng(3)
+    pao = (catalogo["aceite_base"] == "pao").to_numpy()
+    tmin = -20 - 10 * pao + rng.normal(0, 2, len(catalogo))
+    cat = catalogo.assign(temperatura_de_servicio_c_min=tmin.round())
+    assert len(RG.datos(cat, "tmin")) == len(cat)
+    m = RG.ajustar_modelo(cat, "tmin")
+    assert m.params["aceite_base: pao"] == pytest.approx(-10, abs=1.5)
+    t, rec = RG.ordenar(RG.modificaciones(m, base(cat, temperatura_de_servicio_c_min=-20.0), objetivo=-26))
+    assert t.attrs["menor"] and not t.iloc[0]["cumple"]
+    assert rec["cambio"] == "Aceite base mineral → pao" and rec["cumple_seguro"]
+    assert t.set_index("cambio").loc["Aceite base mineral → ester", "prob_cumple"] < 0.01
+    _, rec = RG.ordenar(RG.modificaciones(m, base(cat, temperatura_de_servicio_c_min=-20.0), objetivo=-10))
+    assert rec is None  # la base ya llega: -20 está abajo de -10
