@@ -195,12 +195,131 @@ def _color(texto):
     return None if base is None else base + (" claro" if "claro" in words else "")
 
 
+def _prop(prop):
+    """A property as a dict; the AI sometimes writes just the value ("> 300 °C") instead of {"valor": ...}."""
+    if prop is None or isinstance(prop, dict):
+        return prop
+    return {"valor": prop}
+
+
 def _valor(props, clave):
-    return (props.get(clave) or {}).get("valor")
+    return (_prop(props.get(clave)) or {}).get("valor")
+
+
+_INICIO = re.compile(r"[\[{]")
+
+
+def _reparar_cortado(t):
+    """JSON value at the start of `t` that the AI never finished (its answer was cut) -> the value up to the last
+    complete item, with the brackets closed. None if the value does close (then it's another error) or can't be
+    repaired. It cuts only at commas or right after an opening bracket, never inside a string, so no value is
+    kept half-written ("> 30" instead of "> 300")."""
+    pila, en_cadena, escape, cortes = [], False, False, []
+    for i, ch in enumerate(t):
+        if en_cadena:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                en_cadena = False
+        elif ch == '"':
+            en_cadena = True
+        elif ch in "[{":
+            pila.append("]" if ch == "[" else "}")
+            cortes.append((i + 1, tuple(pila)))
+        elif ch in "]}":
+            if not pila:
+                return None
+            pila.pop()
+            if not pila:
+                return None  # it closes: not a cut answer
+        elif ch == ",":
+            cortes.append((i, tuple(pila)))
+    for fin, abiertos in reversed(cortes[-500:]):
+        try:
+            return json.loads(t[:fin] + "".join(reversed(abiertos)))
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def leer_registros(texto):
+    """Text returned by the AI -> list of product records (dicts with "nombre_producto").
+
+    Accepts what the AI actually returns, not only a clean JSON list: a ```json block with text around it,
+    a single object, several objects one after another (with or without commas, or in several blocks) and an
+    object that wraps the list (e.g. {"productos": [...]}). If the answer was cut before the end, it keeps what
+    is complete and marks the last product with "_incompleto": True. Raises ValueError if it finds no product.
+    """
+    if isinstance(texto, bytes):
+        texto = texto.decode("utf-8-sig")
+    dec = json.JSONDecoder()
+    valores, i, cortado = [], 0, None
+    while m := _INICIO.search(texto, i):
+        try:
+            valor, i = dec.raw_decode(texto, m.start())
+        except json.JSONDecodeError:
+            cortado = _reparar_cortado(texto[m.start():])
+            if cortado is not None:
+                break  # the answer ends here, unfinished
+            i = m.start() + 1  # not valid JSON from here: look for the next object or list
+            continue
+        valores.append(valor)
+
+    registros = []
+
+    def juntar(v):
+        if isinstance(v, list):
+            for x in v:
+                juntar(x)
+        elif isinstance(v, dict):
+            if "nombre_producto" in v:
+                registros.append(v)
+            else:
+                for x in v.values():
+                    juntar(x)
+
+    juntar(valores)
+    if cortado is not None:
+        antes = len(registros)
+        juntar(cortado)
+        if len(registros) > antes:
+            registros[-1]["_incompleto"] = True
+    if not registros:
+        if '"nombre_producto"' in texto:
+            raise ValueError("el JSON está mal formado: le falta una coma, una comilla o un corchete")
+        raise ValueError('no trae ningún producto con "nombre_producto"')
+    return registros
 
 
 def nlgi_por_penetracion(pen):
     return NLGI_CENTROS.sub(pen).abs().idxmin() if pd.notna(pen) else np.nan
+
+
+# propiedades que solo tiene una grasa: si la IA no dijo la familia, cualquiera de estas la delata
+SOLO_GRASA = {"grado_nlgi": "grado NLGI", "espesante": "espesante", "penetracion_trabajada_60": "penetración",
+              "penetracion_trabajada_10000": "penetración", "punto_de_gota": "punto de gota",
+              "viscosidad_aceite_base_40c": "viscosidad del aceite base", "separacion_de_aceite": "separación de aceite"}
+
+
+def deducir_familia(registro):
+    """('grasa' | 'aceite' | None, motivo) para un registro al que la IA no le puso familia. Primero las
+    propiedades que solo tiene una grasa, luego el nombre; un aceite se reconoce por el nombre o porque trae
+    viscosidad sin nada de grasa."""
+    props = registro.get("propiedades") or {}
+    con_dato = [k for k, v in props.items() if (pv := _prop(v)) is not None and pv.get("valor") not in (None, "")]
+    grasa = sorted({SOLO_GRASA[k] for k in con_dato if k in SOLO_GRASA})
+    if grasa:
+        return "grasa", "trae " + ", ".join(grasa)
+    nombre = norm_texto(registro.get("nombre_producto")) or ""
+    if re.search(r"\b(grasa|grease|fett)\b", nombre):
+        return "grasa", "el nombre dice grasa"
+    if re.search(r"\b(aceite|oil|fluido|fluid)\b", nombre):
+        return "aceite", "el nombre dice aceite"
+    if any(k in con_dato for k in ("viscosidad_40c", "viscosidad_100c", "grado_iso_vg")):
+        return "aceite", "trae viscosidad pero nada propio de una grasa (NLGI, espesante, punto de gota)"
+    return None, None
 
 
 def normalizar(registros):
@@ -209,6 +328,9 @@ def normalizar(registros):
     for r in registros:
         props = r.get("propiedades") or {}
         fam = norm_texto(r.get("familia"))
+        deducida = None
+        if fam not in ("grasa", "aceite"):
+            fam, deducida = deducir_familia(r)
         f = {
             "nombre_producto": r["nombre_producto"],
             "marca": r.get("marca"),
@@ -217,8 +339,10 @@ def normalizar(registros):
             "fecha_documento": r.get("fecha_documento"),
             "reemplaza_a": r.get("reemplaza_a"),
             "familia": fam,
+            "familia_deducida": deducida,  # por qué se dedujo (None si la ficha la traía)
         }
         for clave, prop in props.items():
+            prop = _prop(prop)
             col = _columna(clave, fam)
             if col is None or prop is None:
                 continue

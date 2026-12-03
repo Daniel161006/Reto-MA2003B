@@ -52,7 +52,11 @@ El catálogo se lee de `data/processed/DATOS_TEC_clean.csv`. Si no existe, la p�
 
 Para probarla sin los datos reales: `INTERLUB_CSV=tests/datos/interlub_ejemplo.csv uv run streamlit run app/app.py`.
 
-El diseño (colores y letras) está en `.streamlit/config.toml`. Las letras IBM Plex van dentro del proyecto (`app/static/fonts/`, licencia OFL), así que se ven bien aunque no haya internet.
+El diseño (paleta Pantone y letras) está en `.streamlit/config.toml`; el resto de estilos, en el CSS de `app/app.py`. Las letras Geist y Geist Mono van dentro del proyecto (`app/static/fonts/`, licencia OFL), así que se ven bien aunque no haya internet.
+
+La ficha se captura en la barra lateral oscura (la consola) y los resultados los dibuja un componente propio (`app/componentes/tablero.js` y `.css`, diseño "Instrumento"): la lectura con vernier, la tabla propiedad por propiedad con la banda de valores que cumplen (`recomendador.propiedades`), las otras opciones en una sola escala, la comparativa y lo que hay que revisar antes de proponerla. Elegir otra opción, el top 3/5/10, copiar el resumen y descargar el CSV (⌘S / Ctrl S) pasan en el navegador, sin recalcular. El componente conserva lo que ya mostró y anima solo lo que cambia (la cifra y el vernier se deslizan, los puntos se mueven y el engrane gira mientras recalcula). Necesita Streamlit 1.67 o más nuevo.
+
+El logo oficial está en `app/static/logo.png` (para fondo claro) y `app/static/logo-claro.png` (para la consola).
 
 ### Publicarla con un link (Streamlit Community Cloud)
 
@@ -64,10 +68,13 @@ El diseño (colores y letras) está en `.streamlit/config.toml`. Las letras IBM 
 
 Todo está en `scripts/recomendador.py`, con constantes arriba del archivo fáciles de cambiar.
 
-- **Se descartan** los que no sirven: otro tipo de producto, que no aguanten la temperatura (tolerancia de 5 °C por arriba y 10 °C por abajo) o, si la ficha es grado alimenticio, los que no tengan NSF.
-- **Quedarse corto por arriba en temperatura castiga más que por abajo**: la vida del producto se reduce a la mitad por cada ~10 °C de más. Por eso cada 10 °C faltantes arriba bajan la similitud a la mitad, y por abajo baja linealmente.
+- **Se descartan** los que no sirven: otro tipo de producto (si la ficha no dice si es grasa o aceite, se deduce de sus datos), los que no lleguen a la temperatura máxima (tolerancia de 5 °C) o, si la ficha es grado alimenticio, los que no tengan NSF.
+- **Temperatura máxima**: filtra y puntúa. La vida del producto se reduce a la mitad por cada ~10 °C de más, así que cada 10 °C faltantes bajan la similitud a la mitad.
+- **Temperatura mínima**: puntúa como una propiedad más, porque dice hasta dónde la grasa sigue bombeable y deja arrancar el equipo en frío. Si Interlub llega igual de abajo o más cuenta completo; 10 °C arriba de la ficha resta la mitad y 20 °C, todo. No filtra: con una ficha de −40 °C dejaría muy pocos candidatos.
 - **Propiedades de desempeño** (punto de gota, presión extrema, etc.): si Interlub es igual o mejor cuenta completo; solo castiga si es peor.
-- **NLGI, viscosidad y temperatura** además multiplican el puntaje, para que un ✗ en ellas no se compense con lo demás.
+- **NLGI, viscosidad y temperatura máxima** además multiplican el puntaje, para que un ✗ en ellas no se compense con lo demás.
+- **Similitud coseno** (`scripts/similitud.py`): el puntaje final es 80 % parecido técnico + 20 % similitud coseno de todas las propiedades estandarizadas. El peso se eligió en `notebooks/05_coseno.ipynb`.
+- **Regresión** (`scripts/regresion.py`, `notebooks/04_regresion.ipynb`): para cada propiedad en que el mejor sustituto (sección "Qué le falta") o la base del producto nuevo queda abajo de la ficha, y que el catálogo permite predecir (punto de gota, carga Timken OK, temperatura mínima y soldadura 4 bolas), estima cuánto cambia con cada cambio de espesante o aceite base, con intervalo de confianza (bootstrap), intervalo de predicción y probabilidad de alcanzar la ficha. El punto de gota usa un Tobit (304 °C significa "304 o más"); la soldadura va en logaritmo (efectos en %); en la temperatura mínima, llegar es quedar igual o más abajo. Temperatura máxima y desgaste no se predicen (R² de validación ≈ 0.26 y ≈ 0, contra 0.59, 0.53, 0.46 y 0.39 de las que sí).
 - **Producto nuevo**: si ningún producto llega a sustituto directo (75 %), o ninguno pasa los filtros, propone la especificación de un producto a desarrollar: qué debe cumplir, de qué producto Interlub partir, qué cambiarle y qué muestra el catálogo. Solo usa la ficha y el catálogo, no inventa fórmulas. Se puede descargar en TXT.
 - **Advertencias** (no cambian el puntaje): si cambia el espesante o el aceite base, avisa que hay que limpiar o probar la compatibilidad. No se usa una tabla fija de compatibilidad porque las tablas publicadas se contradicen entre sí.
 

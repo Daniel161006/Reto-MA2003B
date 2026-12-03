@@ -97,9 +97,8 @@ def sensibilidad(interlub, idx):
 def robustez(interlub, idx, faltante=0.3, repeticiones=5, semilla=0):
     """Quita al azar `faltante` de los datos de la ficha y revisa si el producto original sigue en el top."""
     rng = np.random.default_rng(semilla)
-    columnas = [c for c in [*R.COMPARACIONES, *R.CATEGORICAS, "temperatura_de_servicio_c_min",
-                            "temperatura_de_servicio_c_max", "grado_nlgi_por_penetracion",
-                            "grado_nlgi_consistencia"] if c in interlub.columns]
+    columnas = [c for c in [*R.COMPARACIONES, *R.CATEGORICAS, "temperatura_de_servicio_c_max",
+                            "grado_nlgi_por_penetracion", "grado_nlgi_consistencia"] if c in interlub.columns]
     primero, en_top3, total = 0, 0, 0
     for i in idx:
         ficha = interlub.loc[i]
